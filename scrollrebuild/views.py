@@ -1,0 +1,214 @@
+"""From raw detector rows to merged, corrected views, and from those to slices.
+
+Three tiles lie side by side.  The two inner ones hold the scroll and are read in full.  The outermost one shows only case and air: one frame in 8,
+averaged over 12 rows, gives its share, which is one smooth image per batch of slices."""
+from __future__ import annotations
+
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+
+import numpy as np
+import torch
+
+from .backproject import BackProjector
+from .geometry import COLS, DARKS, FIRST_FRAME, FLATS, FRAME_STRIDE, PIXEL_CM, PROJECTIONS, ROWS, U_LEFT, Row, Scan, blend_weights, damaged_pixels, smoothstep
+from .reader import Job
+
+OUTER_STEP = 8
+SPARE = 12         # extra raw rows on both sides, so that damaged pixels at the edge of a batch still find good neighbours
+
+
+@dataclass
+class TileRead:
+    key: str
+    row0: int              # raw rows row0:row1 are read
+    row1: int
+    u_from: int            # columns of the merged view that this tile feeds
+    u_to: int
+    axis: float = 0.0
+    dz: float = 0.0        # height of the tile above the row's first tile
+    columns: np.ndarray | None = None      # outer tile only: nearest raw column
+    frames: np.ndarray | None = None
+    offset: int = 0        # place in the buffer
+
+
+@dataclass
+class Batch:
+    heights: np.ndarray
+    u: np.ndarray
+    weights: np.ndarray
+    inner: int             # number of columns that the two inner tiles feed
+    axes: list[float]
+    shift: tuple[float, float] = (0.0, 0.0)      # of the scroll in this row, see geometry.Row
+    turn: float = 0.0
+    tiles: list[TileRead] = field(default_factory=list)
+
+
+class Views:
+    def __init__(self, scan: Scan, projector: BackProjector, frames: np.ndarray, slices_at_once: int = 4):
+        self.scan, self.projector, self.frames, self.at_once = scan, projector, frames, slices_at_once
+        self.device = projector.device
+        self.seconds = {"warp": 0.0, "back-projection": 0.0}
+        self.ring = 0.0
+
+    # ------------------------------------------------------------ reading plan
+    def plan(self, row: Row, heights: np.ndarray) -> Batch:
+        axes = [t.axis for t in row.tiles]
+        u = np.arange(-U_LEFT, int(2540 - axes[-1])).astype(float)
+        weights = blend_weights(axes, u) * smoothstep((u + U_LEFT - 10) / (2 * U_LEFT - 20.0))
+        batch = Batch(heights, u, weights, int(np.where(weights[1] > 0)[0][-1]) + 1, axes, row.shift, row.turn)
+        for k, tile in enumerate(row.tiles):
+            lit = np.where(weights[k] > 0)[0]
+            a, b = int(lit[0]), int(lit[-1]) + 1
+            if k < 2:
+                dz = tile.z0 - row.height
+                _, v = self.scan.map.raw_position(tile.axis, np.array([heights.min(), heights.max()]) - dz, u[a:b])
+                batch.tiles.append(TileRead(tile.key, max(int(np.floor(v.min())) - 4 - SPARE, 0), min(int(np.floor(v.max())) + 6 + SPARE, ROWS), a, b, tile.axis, dz))
+            else:
+                c, v = self.scan.map.raw_position(tile.axis, np.array([heights.mean()]), u[a:b])
+                middle = int(np.clip(np.round(v.mean()), 260, 1890))
+                batch.tiles.append(TileRead(tile.key, middle - 6, middle + 6, a, b, columns=np.clip(np.round(c[0]).astype(int), 0, COLS - 1)))
+        return batch
+
+    def jobs(self, batch: Batch) -> tuple[list[Job], int]:
+        jobs, offset = [], 0
+        for k, tile in enumerate(batch.tiles):
+            projections = self.frames if k < 2 else np.arange(0, PROJECTIONS, OUTER_STEP)
+            tile.frames, tile.offset = np.r_[DARKS, FLATS, 200 + projections], offset
+            size = (tile.row1 - tile.row0) * COLS * 2
+            for i in tile.frames:
+                jobs.append(Job(tile.key, FIRST_FRAME + int(i) * FRAME_STRIDE + tile.row0 * COLS * 2, size, offset))
+                offset += size
+        return jobs, offset
+
+    # ------------------------------------------------------------ one batch
+    def _open(self, buffer, tile: TileRead):
+        shape = (len(tile.frames), tile.row1 - tile.row0, COLS)
+        raw = np.frombuffer(buffer, "<u2", count=int(np.prod(shape)), offset=tile.offset).reshape(shape)
+        nd, nf = len(DARKS), len(FLATS)
+        return raw[nd + nf:], raw[:nd].mean(0, dtype="f4"), raw[nd:nd + nf].mean(0, dtype="f4")
+
+    def _outer(self, buffer, tile: TileRead, batch: Batch) -> torch.Tensor:
+        """share of the outer tile: one image for the whole batch"""
+        raw, dark, flat = self._open(buffer, tile)
+        mean = raw.mean(1, dtype="f4")
+        absorbed = -np.log(np.maximum((mean - dark.mean(0)) / np.maximum((flat - dark).mean(0), 50), 1e-3))
+        view = np.zeros((len(mean), len(batch.u)), "f4")
+        view[:, tile.u_from:tile.u_to] = absorbed[:, tile.columns] * batch.weights[2, tile.u_from:tile.u_to]
+        p = self.projector
+        filtered = p.filtered(torch.as_tensor(view, device=self.device), len(batch.u))
+        angles = np.arange(0, PROJECTIONS, OUTER_STEP) + batch.turn
+        return p.adjoint([filtered[None]], [-U_LEFT - p.tail], [np.ones(filtered.shape[1])], [angles])[0] * (2 * np.pi / len(angles))
+
+    def _warp(self, total: torch.Tensor, h: np.ndarray, tile: TileRead, data, weight: np.ndarray, u: np.ndarray, frames_at_once: int = 100) -> None:
+        """adds one inner tile to the views ``total`` (heights, frames, columns): line integrals, resampled once with a Lanczos-3 kernel"""
+        dev = self.device
+        raw, dark, inverse, (bad_r, bad_c, near_r, near_c) = data
+        a, b = tile.u_from, tile.u_to
+        column, row = self.scan.map.raw_position(tile.axis, h - tile.dz, u[a:b])
+        fc, fr = np.floor(column), np.floor(row)
+        ra = max(int(fr.min()) - 2 - SPARE - tile.row0, 0)
+        rb = min(int(fr.max()) + 4 + SPARE - tile.row0, tile.row1 - tile.row0)
+        ic = torch.as_tensor(fc.astype(np.int64) - 2, device=dev).clamp(0, COLS - 6)
+        ir = torch.as_tensor(fr.astype(np.int64) - 2 - tile.row0 - ra, device=dev).clamp(0, rb - ra - 6)
+        taps = torch.arange(-2, 4, device=dev, dtype=torch.float32)
+
+        def lanczos(fraction: np.ndarray) -> torch.Tensor:
+            d = torch.as_tensor(fraction, device=dev, dtype=torch.float32)[..., None] - taps
+            w = torch.sinc(d) * torch.sinc(d / 3)
+            return (w / w.sum(-1, keepdim=True)).permute(2, 0, 1)[:, None]
+
+        wc, wr = lanczos(column - fc), lanczos(row - fr)
+        w = torch.as_tensor(weight[a:b].astype("f4"), device=dev)
+        near_ok = (bad_r >= ra) & (bad_r < rb) & (near_r.min(1).values >= ra) & (near_r.max(1).values < rb)
+        br, bc, nr, nc = bad_r[near_ok] - ra, bad_c[near_ok], near_r[near_ok] - ra, near_c[near_ok]
+        if dev == "cpu":
+            return self._warp_on_processor(total[:, :, a:b], raw[:, ra:rb], dark[ra:rb], inverse[ra:rb], (br, bc, nr, nc), ir * COLS + ic, wr, wc * w)
+        for i in range(0, total.shape[1], frames_at_once):
+            image = torch.from_numpy(raw[i:i + frames_at_once, ra:rb].astype("i4")).to(dev).float()
+            image = -torch.log(((image - dark[ra:rb]) * inverse[ra:rb]).clamp_min(1e-3))
+            if len(br):
+                image[:, br, bc] = image[:, nr, nc].mean(-1)
+            flat = image.reshape(image.shape[0], -1)
+            value = 0
+            for p in range(6):
+                line = 0
+                for r in range(6):
+                    line = line + wc[r] * flat[:, (ir + p) * COLS + ic + r]
+                value = value + wr[p] * line
+            total[:, i:i + frames_at_once, a:b] += (value * w).permute(1, 0, 2)
+
+    @staticmethod
+    def _warp_on_processor(total: torch.Tensor, raw: np.ndarray, dark, inverse, damaged, corner: torch.Tensor, wr: torch.Tensor, wc: torch.Tensor, frames_at_once: int = 64) -> None:
+        """The same sum for a computer without a graphics card.  Every frame is resampled at the same places, so it is one sparse matrix times many
+        frames, several times faster than picking the 36 neighbours one after the other."""
+        from scipy.sparse import csr_matrix
+
+        heights, columns = corner.shape
+        dark, inverse, corner, wr, wc = (x.numpy() for x in (dark, inverse, corner, wr, wc))
+        br, bc, nr, nc = (x.numpy() for x in damaged)
+        steps = np.arange(6)[:, None] * COLS + np.arange(6)                                     # the 36 neighbours of a corner, row by row
+        where = (corner[:, :, None] + steps.ravel()).astype("i4").ravel()
+        weights = (wr[:, None] * wc[None]).reshape(36, -1).T.ravel()                             # wr, wc: (6 taps, heights, columns)
+        matrix = csr_matrix((weights, where, np.arange(0, len(where) + 1, 36, dtype="i4")), shape=(heights * columns, raw.shape[1] * COLS))
+        out = total.numpy()
+
+        def part(i: int) -> None:
+            image = raw[i:i + frames_at_once].reshape(-1, raw.shape[1] * COLS).T.astype("f4")    # pixels, frames
+            image -= dark.ravel()[:, None]
+            image *= inverse.ravel()[:, None]
+            np.maximum(image, 1e-3, out=image)
+            np.log(image, out=image)
+            image[br * COLS + bc] = image[nr * COLS + nc].mean(1)
+            out[:, i:i + frames_at_once] -= (matrix @ image).reshape(heights, columns, -1).transpose(0, 2, 1)
+
+        with ThreadPoolExecutor(torch.get_num_threads()) as pool:
+            list(pool.map(part, range(0, total.shape[1], frames_at_once)))
+
+    def _remove_rings(self, views: torch.Tensor) -> None:
+        """what stays at one column through all angles, and is not smooth across columns, is the detector and not the scroll"""
+        from scipy.ndimage import gaussian_filter1d, median_filter
+
+        mean = views[:, ::4].mean(1).cpu().numpy()
+        ring = mean - gaussian_filter1d(median_filter(mean, (1, 15), mode="nearest"), 2, axis=1)
+        ring[:, :8] = 0
+        views -= torch.as_tensor(ring.astype("f4"), device=self.device)[:, None]
+        self.ring = float(ring.std())
+
+    def slices(self, buffer, batch: Batch):
+        """yields (index of the height in the batch, attenuation image in 1/cm)"""
+        dev, p = self.device, self.projector
+        heights_at_once = 16 if dev == "cpu" else 32         # merged views of 16 heights take 1.1 GB
+        p.place(batch.shift)
+        self.seconds = dict.fromkeys(self.seconds, 0.0)
+        data = []
+        for tile in batch.tiles[:2]:
+            raw, dark, flat = self._open(buffer, tile)
+            rows, cols, near = damaged_pixels(flat)
+            on = lambda x: torch.as_tensor(x, device=dev)
+            data.append((raw, on(dark), 1 / on(np.maximum(flat - dark, 50)), (on(rows), on(cols), on(near[:, :, 0]), on(near[:, :, 1]))))
+        base = self._outer(buffer, batch.tiles[2], batch)
+        inner, u = batch.inner, batch.u
+        share = batch.weights[:2, :inner] / np.maximum(batch.weights[:2, :inner].sum(0), 1e-6)
+        middle = [(u[:inner] * share[k]).sum() / share[k].sum() for k in (0, 1)]        # mean column of each tile, for its angle
+        share[0, :14], share[1, :14] = 1, 0
+        masks = np.pad(share, ((0, 0), (p.tail, 64)), mode="edge")   # the filter's long tail beyond the axis belongs to the first tile
+        for a in range(0, len(batch.heights), heights_at_once):
+            h = batch.heights[a:a + heights_at_once]
+            t0 = time.time()
+            views = torch.zeros((len(h), len(self.frames), inner), device=dev)
+            for k in (0, 1):
+                self._warp(views, h, batch.tiles[k], data[k], batch.weights[k], u)
+            self._remove_rings(views)
+            t1 = time.time()
+            self.seconds["warp"] += t1 - t0
+            for j in range(0, len(h), self.at_once):
+                part = h[j:j + self.at_once]
+                filtered = torch.stack([p.filtered(v, inner + 64) for v in views[j:j + self.at_once]])
+                delay = self.scan.row_time * abs(float(part.mean()) - (ROWS - 1) / 2)          # rolling shutter
+                angles = [self.frames + batch.turn + delay + self.scan.fan * (middle[k] + batch.axes[k] - (COLS - 1) / 2) for k in (0, 1)]
+                image = p.adjoint([filtered, filtered], [-U_LEFT - p.tail] * 2, [masks[0], masks[1]], angles) * (2 * np.pi / len(self.frames))
+                for i in range(len(image)):
+                    yield a + j + i, (image[i] + base) / PIXEL_CM
+            self.seconds["back-projection"] += time.time() - t1

@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use this tool, please cite it and the scans that it reads."
+title: scrollrebuild
+type: software
+license: MIT
+repository-code: "https://github.com/passhatk/scrollrebuild"
+authors:
+  - name: "passhatk"
+references:
+  - type: data
+    title: "Vesuvius Challenge - CT Scans of Herculaneum Papyri"
+    publisher: { name: "Vesuvius Challenge" }
+    license: CC-BY-NC-4.0
+    authors:
+      - { given-names: Giorgio, family-names: Angelotti }
+      - { given-names: Stephen, family-names: Parsons }
+      - { given-names: Sean, family-names: Johnson }
+      - { given-names: Elian Rafael, family-names: "Dal Prà" }
+      - { given-names: Johannes, family-names: Rudolph }
+      - { given-names: Paul, family-names: Tafforeau }
+      - { given-names: Alessandro, family-names: Mirone }
+      - { given-names: Paul, family-names: Henderson }
+      - { given-names: Hendrik, family-names: Schilling }
+      - { given-names: Forrest, family-names: McDonald }
+      - { given-names: David, family-names: Josey }
+      - { given-names: Youssef, family-names: Nader }
+      - { given-names: C. Seth, family-names: Parker }
+      - { given-names: W. Brent, family-names: Seales }

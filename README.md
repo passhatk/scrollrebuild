@@ -1,0 +1,100 @@
+# scrollrebuild
+
+**Look inside eight Herculaneum scrolls. As far as we know, nobody has published a 3D volume of them yet (24 December 2026).**
+
+[![PHerc. 1212: a whole slice on the left, 8 mm of it at full resolution on the right](docs/PHerc1212.jpg)](https://passhatk.github.io/scrollrebuild/)
+
+### [Open the viewer in your browser](https://passhatk.github.io/scrollrebuild/)
+
+Nothing to install, and it works on a phone. Leaf through all eight scrolls, turn, bend and compare the slices, then tap a place and press "Rebuild this spot": your browser computes it at full resolution from about 250 MB of raw X-ray frames.
+
+Herculaneum scrolls are papyrus rolls that Vesuvius charred in 79 AD. They are too brittle to unroll, so the [Vesuvius Challenge](https://scrollprize.org), an open competition, reads them from X-ray scans. PHerc. and a number is the name of a scroll. On 20 December 2026 the Challenge published the raw X-ray frames of PHerc. 115, 802, 803, 804, 842, 1212, 1455 and 1542, 16 TB together.
+
+Raw frames show a scroll from the side. This tool turns them into slices across the scroll, and into volumes, which are stacks of such slices. It reads only the few detector rows that it needs, and the geometry of all eight scrolls comes with it. There is nothing to read in the pictures yet: ink can't be seen by eye in these scans. Whoever looks for it needs a volume first.
+
+## Your first picture, in less than five minutes
+
+No graphics card is needed. Python 3.10 or newer, on Linux, macOS or Windows:
+
+```bash
+pip install https://github.com/passhatk/scrollrebuild/archive/main.zip
+scrollrebuild look PHerc1212 --at 13511 4500 4000
+```
+
+This made the picture above, in 33 seconds on a computer with 4 cores: it read 357 MB of the raw frames and stored nothing but the picture. You find it in the folder where you are, as `PHerc1212_z13511_y4500_x4000.png`. The three numbers are z, y and x in voxels of 7.91 µm. z runs along the scroll (`scrollrebuild list` shows from where to where), y and x go from 0 to 8,191. The viewer shows them for every place that you tap, together with the ready command.
+
+If something doesn't work, `scrollrebuild check` says what is missing.
+
+- pip answers `externally-managed-environment`: run `python3 -m venv scrolls` and `source scrolls/bin/activate` first.
+- Your computer doesn't know the word `scrollrebuild`: write `python -m scrollrebuild` instead.
+
+No Python at hand? [Try it in Google Colab](https://colab.research.google.com/github/passhatk/scrollrebuild/blob/main/notebooks/try_it_in_colab.ipynb), free and with a graphics card.
+
+## Good places to start
+
+| | command | what you see |
+|---|---|---|
+| PHerc. 1212 | `scrollrebuild look 1212 --at 13511 4500 4000` | the loose core, the clearest place that we know in the eight scrolls |
+| PHerc. 842 | `scrollrebuild look 842 --at 7202 4450 3350` | the innermost windings, still nearly round |
+| PHerc. 802 | `scrollrebuild look 802 --at 9334 4450 5100` | windings pushed around a small core |
+| PHerc. 803 | `scrollrebuild look 803 --at 3337 3000 5750` | sheets that came apart |
+| PHerc. 804 | `scrollrebuild look 804 --at 14865 4600 1500` | a cracked, dense lump at the rim |
+| PHerc. 115 | `scrollrebuild look 115 --at 11875 4500 4950` | a sickle of dense material between two windings, more than 2 cm long |
+| PHerc. 1455 | `scrollrebuild look 1455 --at 10186 2950 2800` | grains in a broken zone |
+| PHerc. 1542 | `scrollrebuild look 1542 --at 9460 3950 3350` | papyrus wound around a dense body |
+
+`scrollrebuild look 802` without a place shows a whole slice with a grid of coordinates, and `scrollrebuild overview 802` several heights at once.
+
+## A volume for VC3D, napari or your own model
+
+No graphics card is needed here either:
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+scrollrebuild block PHerc1212 --at 13511 4500 4000 --size 256 1024 1024 --out PHerc1212.zarr
+```
+
+You get an OME-Zarr with a pyramid, 2 x 8 x 8 mm of scroll. This took three and a half minutes on 4 cores, with a line of 2 Gbit/s. It reads 15 GB of raw frames and stores only the volume, so at 100 Mbit/s the reading alone takes 20 minutes. Try it first with `--size 16 1024 1024`, which reads 2.5 GB and took 39 seconds. The tool fits its steps to the memory that is free, 6 GB at least.
+
+**With an NVIDIA card** the first line is `pip install "scrollrebuild[gpu] @ https://github.com/passhatk/scrollrebuild/archive/main.zip"`, and whole cross-sections come within reach: ten millimetres of PHerc. 842 took 7 to 8 minutes on an RTX A5000 with an earlier version of this code. A free Colab card made 64 x 1,024 x 1,024 voxels in 38 seconds. If the fast transform can't be loaded, PyTorch takes over, and `scrollrebuild check` says which one is in use. [Numbers](docs/checks.md).
+
+## What will you do with it?
+
+- **I only want to look.** Use the [viewer](https://passhatk.github.io/scrollrebuild/), or read [Look around in a scroll](docs/example_look.md).
+- **I trace sheets or train an ink model.** [A block of a scroll as zarr](docs/example_volume.md) shows size, scale, noise volumes and how to read it in Python.
+- **I want to check your geometry.** [Test it yourself](docs/example_check.md) compares a piece with the organisers' volume of PHerc. 172, and the two halves of a scroll with each other.
+- **I have another scan from the same beamline.** [Geometry of a new scan](docs/new_scan.md).
+
+Found something, or something is wrong? [Open an issue](https://github.com/passhatk/scrollrebuild/issues/new/choose). "Copy link" in the viewer is the quickest way to show a place.
+
+**One exception: if you think that you see letters, please don't post them.** Hidden text may only be published with the written approval of the [Vesuvius Challenge](https://scrollprize.org), so tell them first.
+
+## How far to trust it
+
+- **Against the organisers' volume.** PHerc. 172 was scanned in the same way and has a published volume. A piece rebuilt with this tool lies on it to a quarter of a voxel. Correlation by size of detail: 1.00 at 40 voxels, 0.99 at 13, 0.97 at 8, 0.82 at 4.4. [Table and picture](docs/checks.md).
+- **Lower against upper half.** Six scrolls were scanned in two parts. The same piece rebuilt from each part alone fits to 0.1 to 0.7 voxels in the slice.
+- **Viewer and Python tool** give the same window to a correlation of 0.999.
+
+And what to be careful with:
+
+- For the eight scrolls themselves there was no published volume to compare with on 24 December 2026.
+- The lens map was calibrated for four of them: PHerc. 115, 802, 842 and 1212. PHerc. 803, 804, 1455 and 1542 use the map and timing of PHerc. 1212. The four calibrated maps differ from each other by 0.1 to 0.5 pixels typically, and by 1.5 at most, at the edge of a detector tile.
+- Where the two parts of a scroll meet (z about 11,850) a sheet near the rim can be off by up to 6 voxels in height.
+- No phase retrieval. Bright or dark circles around the middle come from the detector.
+- Coordinates belong to this tool. If the organisers publish their own volumes, those will have their own.
+
+[How it works](docs/how_it_works.md) explains the calculation in five steps.
+
+## How this relates to the organisers' tool
+
+The Vesuvius Challenge has its own reconstruction library, [vc_tomography](https://github.com/ScrollPrize/villa/tree/main/foundation/vc_tomography). It is more general, does phase retrieval, and will probably make the final volumes of these scrolls. It reads scans of this kind from disk, and one scroll is 1.2 to 2.6 TB. What this repository adds: the measured geometry of all eight scrolls including the joins, reading only the needed rows from the public bucket, a picture without a graphics card, and the viewer.
+
+## Data, licence, thanks
+
+The raw frames are published by the Vesuvius Challenge under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/):
+
+> Giorgio Angelotti, Stephen Parsons, Sean Johnson, Elian Rafael Dal Prà, Johannes Rudolph, Paul Tafforeau, Alessandro Mirone, Paul Henderson, Hendrik Schilling, Forrest McDonald, David Josey, Youssef Nader, C. Seth Parker, W. Brent Seales. Vesuvius Challenge - CT Scans of Herculaneum Papyri. Vesuvius Challenge.
+
+Code and geometry files: MIT. The pictures in `docs/` and in the viewer are made with this tool from Vesuvius Challenge scans (rebuilt, smoothed, scaled down) and stay under CC BY-NC 4.0: name the source, no commercial use ([details](PICTURES.md)). The same holds for a volume that you make. Please send the command and not the volume to others: the Data Agreement of the Vesuvius Challenge asks for written approval before data is passed on, and anyone can make the same volume from the command.
+
+The geometry rests on the organisers' own [calibration tool](https://github.com/ScrollPrize/villa/tree/main/foundation/vc_tomography), and the conventions for blending and damaged pixels follow it. The transform is [FINUFFT](https://finufft.readthedocs.io).

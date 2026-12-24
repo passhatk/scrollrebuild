@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scrollrebuild"
+description = "Herculaneum scrolls from their raw X-ray frames: pictures and volumes of the eight scrolls that went public in December 2026"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+dynamic = ["version"]
+dependencies = ["numpy>=1.24", "scipy>=1.10", "finufft>=2.3", "numcodecs>=0.12", "pillow>=10.1"]
+
+[project.optional-dependencies]
+# cuFINUFFT is built for CUDA 12, whatever CUDA the installed PyTorch brings along
+gpu = ["torch>=2.2", "cufinufft>=2.3", "nvidia-cuda-runtime-cu12; platform_system != 'Darwin'", "nvidia-cufft-cu12; platform_system != 'Darwin'"]
+geometry = ["h5py>=3.8"]
+test = ["pytest>=7"]
+
+[project.scripts]
+scrollrebuild = "scrollrebuild.cli:main"
+
+[project.urls]
+Homepage = "https://passhatk.github.io/scrollrebuild/"
+Source = "https://github.com/passhatk/scrollrebuild"
+Issues = "https://github.com/passhatk/scrollrebuild/issues"
+
+[tool.setuptools]
+packages = ["scrollrebuild", "scrollrebuild.scans"]
+
+[tool.setuptools.dynamic]
+version = { attr = "scrollrebuild.__version__" }
+
+[tool.setuptools.package-data]
+"scrollrebuild.scans" = ["*.json"]
