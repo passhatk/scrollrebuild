@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Inside eight Herculaneum scrolls</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Leaf through eight rolled-up papyrus scrolls from Herculaneum, and rebuild any spot from the raw X-ray frames in your own browser.">
+<meta property="og:title" content="Inside eight Herculaneum scrolls">
+<meta property="og:description" content="Leaf through eight rolled-up papyrus scrolls from Herculaneum, and rebuild any spot from the raw X-ray frames in your own browser.">
+<meta property="og:image" content="https://passhatk.github.io/scrollrebuild/card.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%239a2f20'/%3E%3Cpath d='M16 17a2 2 0 1 0-2-2 5 5 0 1 0 5-5 8 8 0 1 0 8 8' fill='none' stroke='%23f6ecdb' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<header>
+  <div id="title"><h1>Inside eight Herculaneum scrolls</h1><button id="about" type="button">About</button></div>
+  <nav id="shelf" aria-label="Scrolls"></nav>
+</header>
+<main id="stage">
+  <div id="strip" role="slider" tabindex="0" aria-label="Height in the scroll" aria-orientation="vertical"><img id="ray" alt=""><i id="line"></i><b id="tag"></b></div>
+  <div id="panes"></div>
+  <aside id="tools" aria-label="View">
+    <div class="row"><button id="up" type="button" title="Next height up (arrow up)">Up</button><button id="down" type="button" title="Next height down (arrow down)">Down</button><button id="play" type="button">Play</button></div>
+    <label>Turn <input id="turn" type="range" min="-180" max="180" value="0" step="1"></label>
+    <label>Open like a fan <input id="bend" type="range" min="0" max="100" value="0"></label>
+    <label>Brightness <input id="bright" type="range" min="-60" max="60" value="0"></label>
+    <label>Contrast <input id="contrast" type="range" min="-60" max="80" value="0"></label>
+    <div class="row"><button id="mirror" type="button" aria-pressed="false">Mirror</button><button id="negative" type="button" aria-pressed="false">Negative</button><button id="fit" type="button">Whole slice</button></div>
+    <div class="row"><button id="two" type="button" aria-pressed="false">Side by side</button><button id="link" type="button" aria-pressed="true" hidden title="Zoom and shift both pictures at once">Zoom together</button><button id="reset" type="button">Reset view</button><button id="done" type="button" class="main">Done</button></div>
+  </aside>
+</main>
+<section id="place" aria-label="Chosen place">
+  <div id="where"><strong id="name"></strong> <label>z <input id="z" type="number" inputmode="numeric"></label> <label>y <input id="y" type="number" inputmode="numeric"></label> <label>x <input id="x" type="number" inputmode="numeric"></label><span id="note"></span></div>
+  <div id="act"><button id="go" type="button" class="main">Rebuild this spot</button><button id="view" type="button">Turn, bend, compare</button><button id="share" type="button">Copy link</button><button id="save" type="button">Save picture</button><button id="cmd" type="button" aria-haspopup="dialog">Get the data</button></div>
+  <div id="bar" hidden><i></i></div>
+  <p id="state" role="status"></p>
+</section>
+<dialog id="commands">
+  <form method="dialog"><button>Close</button></form>
+  <h2>Get the data</h2>
+  <p id="there"></p>
+  <p class="line"><b>1. Install the tool (a terminal with Python 3.10 or newer)</b><button type="button" data-copy="c0">Copy</button></p><pre><code id="c0"></code></pre>
+  <p class="line"><b>2. This place as a picture, 8 mm wide, on any computer</b><button type="button" data-copy="c1">Copy</button></p><pre><code id="c1"></code></pre>
+  <p class="line"><b>3. This place as a volume for VC3D, napari or your own model (needs PyTorch, but no graphics card)</b><button type="button" data-copy="c2">Copy</button></p><pre><code id="c2"></code></pre>
+  <p>No Python at hand? <a href="https://colab.research.google.com/github/passhatk/scrollrebuild/blob/main/notebooks/try_it_in_colab.ipynb">Try it in Google Colab</a>, free of charge.</p>
+</dialog>
+<dialog id="info">
+  <form method="dialog"><button id="close">Close</button></form>
+  <h2>Inside eight Herculaneum scrolls</h2>
+  <p>In 79 AD Vesuvius buried a library of papyrus scrolls in Herculaneum. They are charred and too brittle to unroll, so they are studied with X-rays. On 20 December 2026 the Vesuvius Challenge published the raw X-ray frames of eight more of them, 16 TB. A raw frame shows a scroll from the side, like the pictures on the red shelf. As far as we know, nobody has published a 3D volume of these eight yet (24 December 2026).</p>
+  <p>This page shows what is inside: slices across the scrolls, rebuilt from those frames with the open tool <a id="repo" href="https://github.com/">scrollrebuild</a>. You look along the roll, and every fine line is a layer of papyrus seen on edge. The even grey band around it is the 3D-printed case that holds the scroll, and the straight bar belongs to the case too. Near both ends of a scan there is only the case, and in some scans a round disc at one end. The X-ray on the left starts with the smallest z at its upper edge. In the scanner the scroll most likely stood the other way up.</p>
+  <h3>Can I read something here?</h3>
+  <p>No. The ink can't be seen by eye here. If at all, it is found after a layer has been traced through a whole 3D volume and laid flat, mostly by a trained model. The tool makes the volumes that this work needs.</p>
+  <h3>What you can do</h3>
+  <ul id="tips">
+    <li><b>Leaf.</b> Pull the white line on the X-ray. With a keyboard, use the arrow keys. On a phone, move a finger up or down over the whole slice, or sideways for the next scroll.</li>
+    <li><b>Look closer.</b> Drag, zoom with the wheel or two fingers, turn, mirror, change brightness and contrast. A double tap zooms in.</li>
+    <li><b>Open it like a fan.</b> Pull the slider, and the round slice bends open from the middle of the spiral. Its windings come to lie side by side, as waves, because no scroll is perfectly round. Tap another place first to open it from there. It is only a bent view, it doesn't follow the layers.</li>
+    <li><b>Compare.</b> Two heights or two scrolls side by side.</li>
+    <li><b>Rebuild.</b> Tap a place and press the button. Your browser reads the raw X-ray frames from the public archive of the Vesuvius Challenge and computes a square of 4 mm at full sharpness, 7.91 µm a pixel. Nothing is installed, and nothing passes through another server.</li>
+    <li><b>Share.</b> "Copy link" leads to the same place, as far zoomed in as you are. "Save picture" makes a card with the place and the source on it.</li>
+  </ul>
+  <h3>Good places to start</h3>
+  <ul id="starts"></ul>
+  <h3>How far to trust it</h3>
+  <p id="trust"></p>
+  <h3>May I use the pictures?</h3>
+  <p>Yes, if you name the source and earn no money with them. The X-ray data and all pictures made from them are under <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>. The scan data themselves may not be passed on without written approval of the Vesuvius Challenge, so share the command and not the volume.</p>
+  <h3>Who made this</h3>
+  <p><a href="https://github.com/passhatk">passhatk</a>. It is an independent project, not a page of the Vesuvius Challenge. Questions and wishes are welcome as <a id="issues" href="https://github.com/passhatk/scrollrebuild/issues">issues</a>.</p>
+  <h3>Source of the data</h3>
+  <p>Giorgio Angelotti, Stephen Parsons, Sean Johnson, Elian Rafael Dal Prà, Johannes Rudolph, Paul Tafforeau, Alessandro Mirone, Paul Henderson, Hendrik Schilling, Forrest McDonald, David Josey, Youssef Nader, C. Seth Parker, W. Brent Seales. Vesuvius Challenge - CT Scans of Herculaneum Papyri. Vesuvius Challenge. The pictures were rebuilt from the frames, smoothed and scaled down. Code: MIT. Typeface: Alegreya Sans, SIL Open Font License.</p>
+</dialog>
+<script src="scrolls.js"></script>
+<script src="live.js"></script>
+<script src="page.js"></script>
+</body>
+</html>
