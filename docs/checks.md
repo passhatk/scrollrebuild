@@ -10,7 +10,7 @@ PHerc. 172 was scanned in the same way and has published volumes. A piece of 640
 | `--sigma 0.5` | 0.99 | 0.98 | 0.97 | 0.95 | 0.93 | 0.91 | 0.90 | 0.89 | 0.85 | 0.74 |
 | `--recipe published` | 1.00 | 1.00 | 0.99 | 0.97 | 0.95 | 0.92 | 0.91 | 0.89 | 0.85 | 0.74 |
 
-With the default smoothing the finest detail is lost to rounding to 8 bits. The pieces lie on each other to a tenth of a voxel, and at five places all around the axis, 2,500 voxels from it, to 0.3. This tool on the left, the published volume on the right:
+With the default smoothing the finest detail is lost to rounding to 8 bits. These pieces lie on each other to a tenth of a voxel. This tool on the left, the published volume on the right:
 
 ![The same piece of PHerc. 172 from this tool and from the published volume](PHerc0172_side_by_side.jpg)
 
@@ -20,6 +20,24 @@ Two rows of tiles saw slice 4,802, and there the step from version 0.1 is larges
 |---|---|---|---|---|---|---|---|---|---|---|
 | version 0.1's geometry, one row of tiles | 0.99 | 0.98 | 0.93 | 0.82 | 0.71 | 0.63 | 0.56 | 0.51 | 0.44 | 0.34 |
 | version 0.2 | 1.00 | 0.99 | 0.98 | 0.96 | 0.93 | 0.90 | 0.88 | 0.86 | 0.81 | 0.67 |
+
+**Three places drawn by lot.** We chose the piece above ourselves, and we lined up the frame of PHerc. 172 with the published volume at five places around the axis, 2,500 voxels from it (0.3 voxels at most are left there). So we also drew three blocks by lot, 192 slices of 352 x 352 voxels each, and compared them with the newest volume slice by slice, with `--recipe published`:
+
+| slices | place (y, x) | voxels from the axis | off sideways, in voxels | detail of 13 | 8 | 5.7 | 4.4 | 3.6 | 3.1 | 2.7 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 3,813 to 3,984 | 2,848, 2,487 | 2,150 | 0.1 to 0.3 | 0.99 to 1.00 | 0.97 to 0.99 | 0.95 to 0.98 | 0.93 to 0.96 | 0.89 to 0.93 | 0.87 to 0.92 | 0.84 to 0.90 |
+| 4,635 to 4,806 | 703, 3,408 | 2,900 | 0.2 to 0.4 | 0.99 | 0.95 to 0.99 | 0.91 to 0.97 | 0.81 to 0.94 | 0.69 to 0.91 | 0.57 to 0.86 | 0.52 to 0.84 |
+| 3,463 to 3,535 | 2,138, 2,134 | 2,730 | 0.5 to 0.7 | 0.89 to 0.97 | 0.78 to 0.90 | 0.67 to 0.77 | 0.61 to 0.66 | 0.48 to 0.55 | 0.41 to 0.52 | 0.34 to 0.46 |
+| the same block, 3,364 to 3,454 | | | 0.6 to 1.3 | 0.52 to 0.87 | 0.57 to 0.74 | 0.59 to 0.70 | 0.47 to 0.63 | 0.35 to 0.52 | 0.33 to 0.47 | 0.25 to 0.48 |
+
+In height all of them agree to within one slice. The third block lies at the lower end of what this tool knows of PHerc. 172. Slits cut the beam off there, the light fades below z 3,460, and below z 3,377 there is no direct light left. The organisers had the next row of tiles there as well, this tool has only two rows of this scroll. The eight scrolls have such dark ends at the bottom and at the top of the scan, the first 2.6 mm and the last 2.0 mm. Don't rely on exact places in them.
+
+To repeat it at the first place:
+
+```bash
+scrollrebuild compare PHerc0172 --box 3890 3906 2672 3024 2311 2663 --recipe published \
+    --volume PHerc0172/volumes/20261206143101-7.910um-53keV-vctomo-pag80-masked.zarr
+```
 
 ## The angle of every view
 

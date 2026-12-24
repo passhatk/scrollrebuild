@@ -82,7 +82,7 @@ Found something, or something is wrong? [Open an issue](https://github.com/passh
 
 ## How far to trust it
 
-- **Against the organisers' volume.** PHerc. 172 was scanned in the same way and has a published volume. A piece rebuilt with this tool lies on it to 0.3 voxels, wherever we looked. With `--recipe published` the two correlate by 0.99 for detail of 8 voxels, 0.95 for 4.4 and 0.85 for 2.4, where 1 would be identical. With the default smoothing it is 0.98, 0.90 and 0.35. [Table and picture](docs/checks.md).
+- **Against the organisers' volume.** PHerc. 172 was scanned in the same way and has published volumes, and we lined up our frame with the newest one. How close are the two? At three places drawn by lot, a block from this tool lies 0.1 to 0.3, 0.2 to 0.4 and about 0.6 voxels off sideways, and within one slice in height. At the dark end of the scan, where its light fades, it is up to 1.3 voxels. With `--recipe published`, the piece that we show correlates with the published volume by 0.99 for detail of 8 voxels, 0.95 for 4.4 and 0.85 for 2.4, where 1 would be identical. With the default smoothing it is 0.98, 0.90 and 0.35. The three places by lot reach 0.78 to 0.99 for 8 voxels and 0.61 to 0.96 for 4.4. [Tables and picture](docs/checks.md).
 - **Without anything to compare with.** The scanner's stage swings a little while it turns. The tool uses the angle that was recorded for every frame, and in six places near the rims of five scrolls the picture is sharpest close to that (at 0.9 to 1.2 times the recorded swing) ([how we tested it](docs/checks.md#the-angle-of-every-view)).
 - **Lower against upper part.** Six scrolls were scanned in two parts, and 8 mm of each are in both. Rebuilt from each part alone, the same place lies to within one slice and half a voxel, near the rim too ([table](docs/checks.md#lower-against-upper-part)).
 - **Viewer and Python tool** give the same window to a correlation of 0.999, near the rim 0.99.
@@ -91,6 +91,7 @@ And what to be careful with:
 
 - For the eight scrolls themselves there was no published volume to compare with on 24 December 2026.
 - 3,600 views are few for scrolls this thick. Far from the middle of the scan, fine detail turns into thin streaks. The published volumes of scans like these have them too.
+- At both ends of every scan the light fades: the first 2.6 mm and the last 2.0 mm, counted from the lowest and the highest slice. Expect noise there, and places that can be a voxel or more off.
 - Bright or dark circles around the middle come from the detector.
 - Coordinates belong to this tool. If the organisers publish their own volumes, those will have their own. [What changed](CHANGELOG.md) says how far a new version moved them.
 
