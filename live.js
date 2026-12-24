@@ -32,22 +32,34 @@ function scrollCore() {
     return w.map(v => sum > 1e-3 ? v / sum * half : 0);
   }
 
+  // how much light the beam gives a detector row, from 0 to 1: the table LIGHT in geometry.py
+  const LIGHT = [[270, 0], [310, 0.72], [420, 0.80], [540, 0.89], [720, 0.98], [900, 1], [1080, 0.94], [1260, 0.83], [1440, 0.69], [1620, 0.52], [1800, 0.35], [1835, 0.32], [1875, 0]];
+  function light(v) {
+    for (let i = 1; i < LIGHT.length; i++) { const [a, p] = LIGHT[i - 1], [b, q] = LIGHT[i]; if (v >= a && v <= b) return p + (q - p) * (v - a) / (b - a); }
+    return 0;
+  }
+
+  // the stage swings around its even turn: what it recorded beyond a tenth of a degree per view, in tenths of a degree
+  function beyondEven(scan, v) { const p = scan.recorded; if (!p) return 0; const x = v * p.length / VIEWS, i = Math.floor(x); return p[i] + (x - i) * (p[Math.min(p.length - 1, i + 1)] - p[i]); }
+
   /* Everything that depends only on the place: which rows and frames to read, and how to turn them into the window.
      x, y, z: middle of the window in voxels of the volume; size: pixels; step: voxels per pixel */
   function makePlan(scan, z, y, x, size, step = 1, sigma = 1.2) {
     const x0 = Math.round(x - size * step / 2), y0 = Math.round(y - size * step / 2);      // first voxel of the window
     x = x0 + (size * step - 1) / 2; y = y0 + (size * step - 1) / 2;
     const H = scan.frame.cz - z, middle = (ROWS - 1) / 2;
+    const rank = r => light(H - r.height) - 1e-6 * Math.abs(H - r.height - 932);           // the row of tiles that saw this slice in the best light, or the nearest one
     let row = scan.rows[0];
-    for (const r of scan.rows) if (Math.abs(H - r.height - middle) < Math.abs(H - row.height - middle)) row = r;
-    const h = H - row.height, shift = row.shift || [0, 0], axes = row.tiles.map(t => t.axis);
+    for (const r of scan.rows) if (rank(r) > rank(row)) row = r;
+    const lean = row.lean || [0, 0];                       // the upper part of a scroll leaned a little against the lower one, see geometry.py
+    const h = H - row.height + lean[0] * (x - scan.frame.cx) - lean[1] * (y - scan.frame.cy), shift = row.shift || [0, 0], axes = row.tiles.map(t => t.axis);
     const plan = { z, y, x, x0, y0, size, step, sigma, h, tiles: [], outside: h < 0 || h > ROWS - 1 };
     const X = x - scan.frame.cx + shift[0], Y = -(y - scan.frame.cy) + shift[1];           // seen from the axis of this row of tiles
     plan.X = X; plan.Y = Y; plan.reach = step * size / 2 * Math.SQRT2 + 3 + 3 * sigma;
-    const delay = (row.turn || 0) + scan.row_time * Math.abs(h - middle), last = Math.floor(2540 - axes[2]);
+    const delay = scan.row_time * Math.abs(h - middle), last = Math.floor(2540 - axes[2]), radius = step * size / 2 * Math.SQRT2;
     for (let k = 0; k < 3; k++) {
-      let a = null, b = 0, su = 0, s = 0;
-      for (let u = -LEFT; u < last; u++) { const w = weightsAt(axes, u)[k]; if (w > 0) { if (a === null) a = u; b = u + 1; su += u * w; s += w; } }
+      let a = null, b = 0, p = null, q = 0;                // the tile gives the columns a..b, and it sees most of p..q
+      for (let u = -LEFT; u < last; u++) { const w = weightsAt(axes, u); if (w[k] > 0) { if (a === null) a = u; b = u + 1; if (w[k] > (w[0] + w[1]) / 2) { if (p === null) p = u; q = u; } } }
       const n = b - a, dz = k < 2 ? row.tiles[k].z0 - row.height : 0, t = { k, key: row.tiles[k].key, a, b, sigma };
       const col = new Float32Array(n), weight = new Float32Array(n);
       let low = 1e9, high = -1e9; const rows = new Float32Array(n);
@@ -61,14 +73,23 @@ function scrollCore() {
       const at = new Float32Array(COLS); let i = 0;
       for (let c = 0; c < COLS; c++) { while (i < n - 2 && col[i + 1] < c) i++; const f = Math.min(1, Math.max(0, (c - col[i]) / Math.max(1e-6, col[i + 1] - col[i]))); at[c] = rows[i] + f * (rows[i + 1] - rows[i]); }
       t.col = col; t.weight = weight; t.at = at;
-      t.turn = delay + (k < 2 ? scan.fan * (su / s + axes[k] - (COLS - 1) / 2) : (row.turn || 0) - delay);
+      // direction of the rays that meet the window: the recorded angle, the moment at which the camera read this line, and the opening of the beam
+      const turn = row.turn || 0; t.direction = new Float64Array(VIEWS);
+      for (let v = 0; v < VIEWS; v++) {
+        let angle = v + beyondEven(scan, v) + turn + (row.tiles[k].turn || 0);
+        if (k < 2) {
+          const th = (v + turn) * Math.PI / 1800, mid = X * Math.cos(th) + Y * Math.sin(th), column = Math.min(q, Math.max(p, (Math.max(mid - radius, p) + Math.min(mid + radius, q)) / 2)) + axes[k];
+          angle += delay + scan.fan * (column - (COLS - 1) / 2);
+        }
+        t.direction[v] = angle * Math.PI / 1800;
+      }
       plan.tiles.push(t);
     }
     // which views to read for each tile
     for (const t of plan.tiles) {
       const near = new Uint8Array(VIEWS), stride = t.k < 2 ? FAR : OUTER;
       if (t.k < 2) for (let v = 0; v < VIEWS; v++) {
-        const th = (v + t.turn) * Math.PI / 1800, c = X * Math.cos(th) + Y * Math.sin(th);
+        const th = t.direction[v], c = X * Math.cos(th) + Y * Math.sin(th);
         near[v] = c + plan.reach > t.a - 48 && c - plan.reach < t.b + 48 ? 1 : 0;
       }
       const far = new Map();
@@ -195,7 +216,7 @@ function scrollCore() {
       this.near = [new Float32Array(n), new Float32Array(n)]; this.far = new Float32Array(n); this.count = [0, 0]; this.sum = plan.tiles.slice(0, 2).map(t => new Float64Array(t.b - t.a));
     }
     add(item, raw) {
-      const t = this.plan.tiles[item.k], line = lineOf(t, this.cals[item.k], raw, this.tmp), th = (item.v + t.turn) * Math.PI / 1800, cos = Math.cos(th), sin = Math.sin(th);
+      const t = this.plan.tiles[item.k], line = lineOf(t, this.cals[item.k], raw, this.tmp), th = t.direction[item.v], cos = Math.cos(th), sin = Math.sin(th);
       if (item.far) return smearFar(this.far, this.plan, line, t.a, t.far.get(item.v), cos, sin);
       const sum = this.sum[item.k]; for (let i = 0; i < line.length; i++) sum[i] += line[i];
       this.count[item.k]++;
