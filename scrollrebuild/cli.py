@@ -4,6 +4,7 @@
   scrollrebuild look PHerc1212                                      a whole slice as a picture, no graphics card needed
   scrollrebuild look PHerc1212 --at 13511 4500 4000                 the same and an 8 mm window at full resolution
   scrollrebuild block PHerc1212 --at 13511 4500 4000 --out a.zarr   a volume (OME-Zarr), quicker with an NVIDIA card
+  scrollrebuild sheets a.zarr                                       the sheets of papyrus in it, found by the organisers' public model
   scrollrebuild check                                               is this computer ready?
   (also: overview, several heights on one picture; compare, against a published volume)
 
@@ -15,6 +16,7 @@ import os
 import sys
 import time
 from importlib import resources
+from math import prod
 
 from . import __version__
 
@@ -54,7 +56,7 @@ def load(name: str):
 
 def inside(name: str, z0: int, z1: int, covered: tuple[int, int]) -> None:
     if z0 < covered[0] or z1 > covered[1] + 1:
-        raise Problem(f"The scan of {name} reaches from z {covered[0]:,} to {covered[1]:,}, you asked for z {z0:,}" + (f" to {z1:,}." if z1 - z0 > 1 else "."))
+        raise Problem(f"This scan of {name} reaches from z {covered[0]:,} to {covered[1]:,}, you asked for z {z0:,}" + (f" to {z1:,}." if z1 - z0 > 1 else "."))
 
 
 def in_field(y0: int, y1: int, x0: int, x1: int) -> None:
@@ -117,7 +119,7 @@ def cmd_look(a) -> None:
     if a.at and not a.mm >= 0.5:
         raise Problem(f"--mm {a.mm:g}: the window has to be at least 0.5 mm wide.")
     out = target(a.out or f"{name}_z{z}" + (f"_y{y}_x{x}" if a.at else "") + (f"_{a.mm:g}mm" if a.at and a.mm != 8.1 else "") + (f"_every{a.every}" if a.every > 1 else "") + ".png")
-    s = Slice(scan, z, threads=a.connections, progress=ticker)
+    s = Slice(scan, z, threads=a.connections, progress=ticker, at=(y, x) if a.at else None)
     whole = (*FIELD, *FIELD)
     wanted = s.views_for(whole, max(a.every, 2))
     box = None
@@ -185,21 +187,33 @@ def free_memory() -> float | None:
         return None
 
 
-def in_memory(slices: int, card: bool, free: float | None, batch: int | None = None, buffers: int | None = None) -> tuple[int, int]:
-    """slices per batch, and batches held at the same time, so that the raw rows fit into ``free`` gigabytes.  Larger batches read fewer rows twice."""
+def in_memory(slices: int, card: bool, free: float | None, batch: int | None = None, buffers: int | None = None, beyond: int = 0, sights: int = 1, waiting: float = 0) -> tuple[int, int]:
+    """slices per batch, and batches held at the same time, so that the raw rows fit into ``free`` gigabytes.  Larger batches read fewer rows twice.
+    ``beyond``: rows that the phase filter needs on both sides of a batch; ``sights``: rows of tiles that are read at once for the
+    same slices; ``waiting``: gigabytes per slice that waits for its second row"""
     parts = -(-slices // (batch or 128))
     held = buffers or (3 if card else 2)
-    rest = 0.5 if card else 3.5                     # without a card, the merged views and the pictures lie in the same memory
+    rest = 0.5 if card else 3.5 + 0.28 * beyond * sights     # without a card, the merged views and the pictures lie in the same memory
     size = lambda: batch or -(-slices // parts)
-    need = lambda: (size() + 40) * 2560 * 4 * 3750 * min(held, parts) / 1e9 + rest
+    need = lambda: (size() + 40 + 2 * beyond) * 2560 * 4 * 3750 * sights * min(held, parts) / 1e9 + rest + (0 if card else size() * waiting)
     if free:
         while need() > 0.75 * free and held > 1 and not buffers:
             held -= 1
         while need() > 0.75 * free and size() > 16 and not batch:
             parts += 1
         if need() > 0.95 * free:
-            raise Problem(f"This needs {need():.0f} GB of memory, and {free:.0f} GB are free. " + ("Leave --batch and --buffers out, then the tool chooses them itself." if batch or buffers else "Close other programs, or try the notebook in Google Colab."))
+            raise Problem(f"This needs {need():.1f} GB of memory, and {free:.1f} GB are free. " + ("Leave --batch and --buffers out, then the tool chooses them itself." if batch or buffers else "Close other programs, or try the notebook in Google Colab."))
     return size(), min(held, parts)
+
+
+def recipe(a):
+    """what --recipe and --sigma ask for"""
+    from dataclasses import replace
+
+    from .rebuild import RECIPES
+
+    r = RECIPES[a.recipe]
+    return r if a.sigma is None else replace(r, sigma=a.sigma)
 
 
 def cmd_compare(a) -> None:
@@ -213,11 +227,16 @@ def cmd_compare(a) -> None:
     if a.picture:
         a.picture = target(a.picture)
     reach_bucket(scan)
-    compare(scan, tuple(a.box), a.volume, a.sigma, a.device, a.picture)
+    compare(scan, tuple(a.box), a.volume, recipe(a), a.device, a.picture)
 
 
 def cmd_block(a) -> None:
     name, scan, covered = load(a.scroll)
+    if a.part != "whole":
+        try:
+            scan, covered = scan.alone(a.part)
+        except ValueError:
+            raise Problem(f"{name} was scanned in one part, so there is no {a.part} one.") from None
     if a.box:
         box = tuple(a.box)
     elif a.at:
@@ -240,25 +259,60 @@ def cmd_block(a) -> None:
         card = a.device != "cpu" and has_card()
     except ImportError:
         raise Problem(NO_TORCH) from None
-    from .rebuild import rebuild
+    from .rebuild import one_by_one, rebuild, to_compute
 
-    n, voxels = box[1] - box[0], (box[1] - box[0]) * (box[3] - box[2]) * (box[5] - box[4])
-    minutes = voxels / 2**28 * 3.5
+    chosen = recipe(a)
+    voxels = (box[1] - box[0]) * (box[3] - box[2]) * (box[5] - box[4])
+    minutes = voxels / 2**28 * 4
     if not card and voxels > 2**28 and not a.yes:
-        raise Problem(f"No NVIDIA card found, and {voxels / 1e6:,.0f} million voxels take about {f'{minutes:.0f} minutes' if minutes < 90 else f'{minutes / 60:.0f} hours'} on 4 cores.\nTry --size 256 1024 1024 first (three to four minutes on a fast line), or add --yes if you mean it.")
+        raise Problem(f"No NVIDIA card found, and {voxels / 1e6:,.0f} million voxels take about {f'{minutes:.0f} minutes' if minutes < 90 else f'{minutes / 60:.0f} hours'} on 4 cores.\nTry --size 256 1024 1024 first (about four minutes on a fast line), or add --yes if you mean it.")
     if os.path.exists(out) and not a.yes:
         raise Problem(f"{out} exists already. Choose another --out, or add --yes to write into it.")
-    batch, buffers = in_memory(n + 10, card, free_memory(), a.batch, a.buffers)
+    slices, twice = to_compute(scan, box, chosen.sigma), a.rows == "all"
+    alone = one_by_one(a.batch or min(slices, 128), box)
+    batch, buffers = in_memory(slices, card, free_memory(), a.batch, a.buffers, chosen.beyond, 1 if alone or not twice else 2, (box[3] - box[2]) * (box[5] - box[4]) * 4e-9 * (alone and twice))
     reach_bucket(scan)
     print(f"{name}, z {box[0]:,}..{box[1]:,}, y {box[2]:,}..{box[3]:,}, x {box[4]:,}..{box[5]:,}, on {'the graphics card' if card else 'the processor'}")
-    middle = rebuild(scan, box, out, a.sigma, batch, a.processes or (8 if card else 4), 16, a.slices_at_once, a.frames, None if card else "cpu", buffers)
+    about = {"command": f"scrollrebuild block {name} --box {' '.join(map(str, box))} --recipe {a.recipe}" + ("" if a.sigma is None else f" --sigma {a.sigma:g}") + ("" if a.frames == "all" else f" --frames {a.frames}") + ("" if a.rows == "all" else f" --rows {a.rows}") + ("" if a.part == "whole" else f" --part {a.part}") + f" --out {name}.zarr",
+             "version": __version__, "value": f"attenuation (1/cm) x {chosen.gain:g} + {chosen.air:g}, 0: not covered", "source": CREDIT}
+    middle = rebuild(scan, box, out, chosen, batch, a.processes or (8 if card else 4), 16, a.slices_at_once, a.frames, a.rows, None if card else "cpu", buffers, about=about)
     from PIL import Image
 
     from .picture import to_grey
 
     preview = os.path.splitext(os.path.normpath(out))[0] + ".png"
-    Image.fromarray(to_grey(middle.astype("f4"), 75, 215)).save(preview)
+    Image.fromarray(to_grey(middle.astype("f4"), chosen.air - 0.118 * chosen.gain, chosen.air + 0.542 * chosen.gain)).save(preview)
     print(f"Its middle slice is in {preview}.\nThe first voxel of {out} is z {box[0]}, y {box[2]}, x {box[4]} of the scroll. " + ("Open it with numpy.load." if out.endswith(".npy") else "Open it in napari (with napari-ome-zarr) or in VC3D."))
+
+
+def cmd_sheets(a) -> None:
+    if not os.path.exists(a.volume):
+        raise Problem(f"There is no {a.volume} here. Make a block first: scrollrebuild block PHerc1212 --at 13511 4500 4000 --out a.zarr")
+    stem = os.path.splitext(os.path.normpath(a.volume))[0]
+    out = target(a.out or stem + "_sheets.zarr", picture=False)
+    if os.path.exists(out) and not a.yes:
+        raise Problem(f"{out} exists already. Choose another --out, or add --yes to write into it.")
+    try:
+        import einops  # noqa: F401
+        import timm  # noqa: F401
+        import torch
+    except ImportError as e:
+        raise Problem(f"The model needs {e.name}: pip install torch timm einops") from None
+    from . import sheets
+
+    try:
+        volume = sheets.Volume(a.volume)
+    except (OSError, ValueError, KeyError) as e:
+        raise Problem(f"{a.volume} can't be read as a block: {e}") from None
+    device = a.device or ("cuda" if torch.cuda.is_available() else "cpu")
+    count = prod(len(sheets.cubes(n)[0]) for n in volume.shape)
+    if device == "cpu" and count > 16 and not a.yes:
+        raise Problem(f"No NVIDIA card found. This block needs {count} cubes of one to two minutes each on 4 cores. Try a smaller one first (128 x 320 x 320 voxels are 4 cubes), or add --yes if you mean it.")
+    print(f"{a.volume}: {' x '.join(f'{n:,}' for n in volume.shape)} voxels, {count} cube{'s' * (count > 1)}, on {'the graphics card' if device != 'cpu' else 'the processor'}", file=sys.stderr)
+    middle, grey, chance = sheets.sheets(volume, out, device, log=lambda text: print(text, file=sys.stderr, flush=True))
+    preview = os.path.splitext(os.path.normpath(out))[0] + ".png"
+    sheets.picture(grey, chance).save(preview)
+    print(f"{out}: 0 to 255 for the chance that a sheet runs through a voxel, in the same place as the block.\nSlice {middle} with its sheets is in {preview}.")
 
 
 def cmd_check(a) -> None:
@@ -276,6 +330,11 @@ def joined(argv: list[str]) -> list[str]:
         else:
             out.append(word)
     return out
+
+
+def with_recipe(q) -> None:
+    q.add_argument("--recipe", choices=("smooth", "published"), default="smooth", help="published: phase filter and grey values of the organisers' newest PHerc0172 volume, for models that were trained on such volumes")
+    q.add_argument("--sigma", type=float, help="Gaussian smoothing in voxels (smooth: 1.2, about as smooth as the older published PHerc0172 volume; published: 0)")
 
 
 def parser() -> argparse.ArgumentParser:
@@ -307,8 +366,10 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("--size", nargs=3, type=voxel, default=(256, 1024, 1024), metavar=("Z", "Y", "X"), help="voxels (default 256 1024 1024 = 2 x 8 x 8 mm)")
     q.add_argument("--box", nargs=6, type=voxel, metavar=("Z0", "Z1", "Y0", "Y1", "X0", "X1"), help="instead of --at and --size")
     q.add_argument("--out", required=True, help="NAME.zarr (OME-Zarr with pyramid) or NAME.npy")
-    q.add_argument("--sigma", type=float, default=1.2, help="Gaussian smoothing in voxels (default 1.2, about as smooth as the older published PHerc0172 volume; 0.5 keeps the finest detail and the noise)")
+    with_recipe(q)
     q.add_argument("--frames", choices=("all", "even", "odd"), default="all", help="even and odd give two independent volumes, for noise estimates")
+    q.add_argument("--rows", choices=("all", "best"), default="all", help="where two rows of detector tiles saw a slice: all averages them, best reads only the brighter one, which is faster and noisier")
+    q.add_argument("--part", choices=("whole", "lower", "upper"), default="whole", help="six scrolls were scanned in two parts: use only one of them. About 8 mm, z 11,320 to 12,385, are in both, twice the same papyrus with independent noise")
     q.add_argument("--batch", type=int, help="slices per batch (less memory with fewer)")
     q.add_argument("--buffers", type=int, help="batches held in memory (1 needs least)")
     q.add_argument("--processes", type=int, help="reading processes")
@@ -316,11 +377,17 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("--device", help="cpu, to leave the card alone")
     q.add_argument("--yes", action="store_true", help="don't ask whether it is too large or exists already")
     q.set_defaults(run=cmd_block)
+    q = sub.add_parser("sheets", help="the sheets in a block, found by the organisers' public model (fetched once, 1.2 GB)")
+    q.add_argument("volume", help="NAME.zarr or NAME.npy, made with block")
+    q.add_argument("--out", help="NAME_sheets.zarr")
+    q.add_argument("--device", help="cpu, cuda, cuda:1")
+    q.add_argument("--yes", action="store_true", help="don't ask whether it is too large or exists already")
+    q.set_defaults(run=cmd_sheets)
     q = sub.add_parser("compare", help="a small piece against a published volume, or the two parts of a scroll against each other")
     q.add_argument("scroll")
     q.add_argument("--box", nargs=6, type=voxel, required=True, metavar=("Z0", "Z1", "Y0", "Y1", "X0", "X1"))
     q.add_argument("--volume", help="folder of a published zarr in the bucket; left out: lower against upper part of a scroll that was scanned in two parts")
-    q.add_argument("--sigma", type=float, default=1.2, help="smoothing in voxels; with .5 the finest detail is not lost to rounding to 8 bits")
+    with_recipe(q)
     q.add_argument("--picture", help="also save the two pieces side by side")
     q.add_argument("--device")
     q.set_defaults(run=cmd_compare)

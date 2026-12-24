@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 
@@ -10,7 +12,8 @@ def test_round_trip_and_pyramid(tmp_path):
     rng = np.random.default_rng(0)
     volume = np.zeros((150, 200, 260), "u1")
     volume[20:140, 30:180, 40:250] = rng.integers(1, 255, (120, 150, 210), dtype="u1")
-    store = OmeZarr(str(tmp_path / "v.zarr"), volume.shape, 7.91, (0, 0, 0), levels=3)
+    store = OmeZarr(str(tmp_path / "v.zarr"), volume.shape, 7.91, (0, 0, 0), levels=3, about={"command": "scrollrebuild block ..."})
+    assert json.loads((tmp_path / "v.zarr" / ".zattrs").read_text())["scrollrebuild"] == {"command": "scrollrebuild block ..."}
     for z in range(150):
         store.put(z, volume[z])
     store.finish()

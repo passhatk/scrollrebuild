@@ -6,7 +6,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("finufft")
 
 from scrollrebuild.backproject import BackProjector
-from scrollrebuild.geometry import U_LEFT
+from scrollrebuild.geometry import U_LEFT, shadow
 
 DISCS = [(120.0, -300.0, 90.0, 0.010), (-420.0, 210.0, 60.0, 0.020), (30.0, 20.0, 25.0, 0.015)]      # x, y, radius (pixels), attenuation per pixel
 
@@ -46,3 +46,28 @@ def test_disc_values(box, step, shift):
     for x, y, r, _ in DISCS:
         outside &= (X - x) ** 2 + (Y + y) ** 2 > (r + 8 + 4 * step) ** 2
     assert abs(image[outside].mean()) < 2e-4
+
+
+def test_uneven_turn_and_opening_beam():
+    """A small disc far from the axis, a stage that swings around its mean speed and a beam that opens: with the direction of the rays that meet the box the
+    disc comes back as from an even turn and parallel rays."""
+    frames, u, fan = np.arange(3600), np.arange(-U_LEFT, 3300).astype(float), 1e-4         # tenths of a degree per column
+    swing = 0.15 * np.sin(2 * np.pi * 22 * frames / 3600)
+    x, y, r, mu = 1800.0, 2300.0, 6.0, 0.05
+    box, fade = (-2332, -2268, 1768, 1832), np.clip((u + U_LEFT - 10) / (2 * U_LEFT - 20.0), 0, 1)
+
+    def seen(directions):
+        t = np.deg2rad(directions * 0.1)
+        d = u[None] - (x * np.cos(t) + y * np.sin(t))
+        return torch.from_numpy((2 * mu * np.sqrt(np.clip(r * r - d * d, 0, None)) * fade).astype("f4"))
+
+    def rebuilt(views, angles):
+        p = BackProjector(box, (0.0, 0.0), 0.7, "cpu")
+        return p.adjoint([p.filtered(views, len(u))[None]], [-U_LEFT - p.tail], [np.ones(len(u) + p.tail)], [angles])[0].numpy()
+
+    even = rebuilt(seen(frames[:, None] + 0 * u[None]), frames.astype(float))
+    raw = seen((frames + swing)[:, None] + fan * u[None])
+    column = shadow(x, y, 45.0, frames, u[0], u[-1])
+    corrected, plain = rebuilt(raw, frames + swing + fan * column), rebuilt(raw, frames + fan * u.mean())
+    assert abs(corrected - even).max() < 0.03 * even.max()
+    assert abs(plain - even).max() > 0.15 * even.max()

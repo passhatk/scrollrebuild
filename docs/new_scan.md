@@ -2,7 +2,7 @@
 
 For another grid scan from beamline I12 of Diamond Light Source: three tiles per row, 3,600 projections of 2,160 x 2,560 pixels, raw frames in the public bucket.
 
-1. Calibrate one pair of rows with the organisers' tool, [vc_tomography_calibration](https://github.com/ScrollPrize/villa/tree/main/foundation/vc_tomography): lens map, roll, timing, steps between tiles. Put the numbers into a copy of one of the files in `scrollrebuild/scans/`. Or start with the map of PHerc. 1212: the four maps that we calibrated differ by 0.1 to 0.5 pixels typically.
+1. Calibrate one pair of rows with the organisers' tool, [vc_tomography_calibration](https://github.com/ScrollPrize/villa/tree/main/foundation/vc_tomography): lens map, roll, timing, steps between tiles. Put the numbers into a copy of one of the files in `scrollrebuild/scans/`. A borrowed lens map does nearly as well: the ones that we measured differ from each other by 0.07 to 0.34 pixels (root mean square) and by less than 1 pixel at most. Don't borrow the timing (`row_time`). It differs by up to 43% between the scans, and a wrong one twists the slices of a row against each other by up to a voxel at the rim.
 2. Measure the axis of every row (needs `pip install h5py`):
 
    ```bash
@@ -12,7 +12,7 @@ For another grid scan from beamline I12 of Diamond Light Source: three tiles per
 
    `--reference` is the file from step 1, or the name of a scroll whose map you borrow. The second line is for a scroll that was scanned in two parts.
 
-   Without the calibration of its own scan the mismatch that it prints tells you how well the borrowed map fits.
+   Without the calibration of its own scan the mismatch that it prints tells you how well the borrowed map fits. The command also takes the angle of every frame from the scan files ([why](how_it_works.md#the-angle-of-every-view)).
 3. Join the two parts, if there are two. `--lift-mm` is the difference of `y_lab_jack` in the metadata of the two scans:
 
    ```bash

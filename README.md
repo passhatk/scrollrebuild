@@ -21,9 +21,9 @@ pip install https://github.com/passhatk/scrollrebuild/archive/main.zip
 scrollrebuild look PHerc1212 --at 13511 4500 4000
 ```
 
-This made the picture above, in 33 seconds on a computer with 4 cores: it read 357 MB of the raw frames and stored nothing but the picture. You find it in the folder where you are, as `PHerc1212_z13511_y4500_x4000.png`. The three numbers are z, y and x in voxels of 7.91 µm. z runs along the scroll (`scrollrebuild list` shows from where to where), y and x go from 0 to 8,191. The viewer shows them for every place that you tap, together with the ready command.
+This made the picture above, in 34 seconds on a computer with 4 cores: it read 348 MB of the raw frames and stored nothing but the picture. You find it in the folder where you are, as `PHerc1212_z13511_y4500_x4000.png`. The three numbers are z, y and x in voxels of 7.91 µm. z runs along the scroll (`scrollrebuild list` shows from where to where), y and x go from 0 to 8,191. The viewer shows them for every place that you tap, together with the ready command.
 
-If something doesn't work, `scrollrebuild check` says what is missing.
+To get a newer version later, run the install line again ([what changed](CHANGELOG.md)). If something doesn't work, `scrollrebuild check` says what is missing.
 
 - pip answers `externally-managed-environment`: run `python3 -m venv scrolls` and `source scrolls/bin/activate` first.
 - Your computer doesn't know the word `scrollrebuild`: write `python -m scrollrebuild` instead.
@@ -54,15 +54,26 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 scrollrebuild block PHerc1212 --at 13511 4500 4000 --size 256 1024 1024 --out PHerc1212.zarr
 ```
 
-You get an OME-Zarr with a pyramid, 2 x 8 x 8 mm of scroll. This took three and a half minutes on 4 cores, with a line of 2 Gbit/s. It reads 15 GB of raw frames and stores only the volume, so at 100 Mbit/s the reading alone takes 20 minutes. Try it first with `--size 16 1024 1024`, which reads 2.5 GB and took 39 seconds. The tool fits its steps to the memory that is free, 6 GB at least.
+You get an OME-Zarr with a pyramid, 2 x 8 x 8 mm of scroll. This took four minutes on 4 cores, with a line of 2 Gbit/s. It reads 15 GB of raw frames and stores only the volume, so at 100 Mbit/s the reading alone takes 20 minutes. Try it first with `--size 16 1024 1024`, which reads 2.5 GB and took 45 seconds. The tool fits its steps to the memory that is free, 6 GB at least.
 
 **With an NVIDIA card** the first line is `pip install "scrollrebuild[gpu] @ https://github.com/passhatk/scrollrebuild/archive/main.zip"`, and whole cross-sections come within reach: ten millimetres of PHerc. 842 took 7 to 8 minutes on an RTX A5000 with an earlier version of this code. A free Colab card made 64 x 1,024 x 1,024 voxels in 38 seconds. If the fast transform can't be loaded, PyTorch takes over, and `scrollrebuild check` says which one is in use. [Numbers](docs/checks.md).
+
+**Made like the published volumes.** Add `--recipe published` and the block gets the organisers' newest recipe: their phase filter and their grey values. A model or a setting that was made for published volumes then finds what it knows.
+
+**Where are the sheets?** One more line runs the organisers' public model for sheets on your block. It needs neither Python 3.14 nor a compiler. Without a graphics card start with a small block: the one in [From raw frames to sheets](docs/example_sheets.md) is done in five minutes.
+
+```bash
+pip install timm einops
+scrollrebuild sheets PHerc1212.zarr
+```
+
+[![A slice of PHerc. 1212, plain on the left, on the right with the sheets that the model found](docs/PHerc1212_sheets.jpg)](docs/example_sheets.md)
 
 ## What will you do with it?
 
 - **I only want to look.** Use the [viewer](https://passhatk.github.io/scrollrebuild/), or read [Look around in a scroll](docs/example_look.md).
 - **I trace sheets or train an ink model.** [A block of a scroll as zarr](docs/example_volume.md) shows size, scale, noise volumes and how to read it in Python.
-- **I want to check your geometry.** [Test it yourself](docs/example_check.md) compares a piece with the organisers' volume of PHerc. 172, and the two halves of a scroll with each other.
+- **I want to check your geometry.** [Test it yourself](docs/example_check.md) compares a piece with the organisers' volume of PHerc. 172, and the two scans of a scroll with each other.
 - **I have another scan from the same beamline.** [Geometry of a new scan](docs/new_scan.md).
 
 Found something, or something is wrong? [Open an issue](https://github.com/passhatk/scrollrebuild/issues/new/choose). "Copy link" in the viewer is the quickest way to show a place.
@@ -71,23 +82,23 @@ Found something, or something is wrong? [Open an issue](https://github.com/passh
 
 ## How far to trust it
 
-- **Against the organisers' volume.** PHerc. 172 was scanned in the same way and has a published volume. A piece rebuilt with this tool lies on it to a quarter of a voxel. Correlation by size of detail: 1.00 at 40 voxels, 0.99 at 13, 0.97 at 8, 0.82 at 4.4. [Table and picture](docs/checks.md).
-- **Lower against upper half.** Six scrolls were scanned in two parts. The same piece rebuilt from each part alone fits to 0.1 to 0.7 voxels in the slice.
-- **Viewer and Python tool** give the same window to a correlation of 0.999.
+- **Against the organisers' volume.** PHerc. 172 was scanned in the same way and has a published volume. A piece rebuilt with this tool lies on it to 0.3 voxels, wherever we looked. With `--recipe published` the two correlate by 0.99 for detail of 8 voxels, 0.95 for 4.4 and 0.85 for 2.4, where 1 would be identical. With the default smoothing it is 0.98, 0.90 and 0.35. [Table and picture](docs/checks.md).
+- **Without anything to compare with.** The scanner's stage swings a little while it turns. The tool uses the angle that was recorded for every frame, and in six places near the rims of five scrolls the picture is sharpest close to that (at 0.9 to 1.2 times the recorded swing) ([how we tested it](docs/checks.md#the-angle-of-every-view)).
+- **Lower against upper part.** Six scrolls were scanned in two parts, and 8 mm of each are in both. Rebuilt from each part alone, the same place lies to within one slice and half a voxel, near the rim too ([table](docs/checks.md#lower-against-upper-part)).
+- **Viewer and Python tool** give the same window to a correlation of 0.999, near the rim 0.99.
 
 And what to be careful with:
 
 - For the eight scrolls themselves there was no published volume to compare with on 24 December 2026.
-- The lens map was calibrated for four of them: PHerc. 115, 802, 842 and 1212. PHerc. 803, 804, 1455 and 1542 use the map and timing of PHerc. 1212. The four calibrated maps differ from each other by 0.1 to 0.5 pixels typically, and by 1.5 at most, at the edge of a detector tile.
-- Where the two parts of a scroll meet (z about 11,850) a sheet near the rim can be off by up to 6 voxels in height.
-- No phase retrieval. Bright or dark circles around the middle come from the detector.
-- Coordinates belong to this tool. If the organisers publish their own volumes, those will have their own.
+- 3,600 views are few for scrolls this thick. Far from the middle of the scan, fine detail turns into thin streaks. The published volumes of scans like these have them too.
+- Bright or dark circles around the middle come from the detector.
+- Coordinates belong to this tool. If the organisers publish their own volumes, those will have their own. [What changed](CHANGELOG.md) says how far a new version moved them.
 
 [How it works](docs/how_it_works.md) explains the calculation in five steps.
 
 ## How this relates to the organisers' tool
 
-The Vesuvius Challenge has its own reconstruction library, [vc_tomography](https://github.com/ScrollPrize/villa/tree/main/foundation/vc_tomography). It is more general, does phase retrieval, and will probably make the final volumes of these scrolls. It reads scans of this kind from disk, and one scroll is 1.2 to 2.6 TB. What this repository adds: the measured geometry of all eight scrolls including the joins, reading only the needed rows from the public bucket, a picture without a graphics card, and the viewer.
+The Vesuvius Challenge has its own reconstruction library, [vc_tomography](https://github.com/ScrollPrize/villa/tree/main/foundation/vc_tomography). It is more general and will probably make the final volumes of these scrolls. It reads scans of this kind from disk, and one scroll is 1.2 to 2.6 TB. What this repository adds: the measured geometry of all eight scrolls including the joins, reading only the needed rows from the public bucket, a picture without a graphics card, and the viewer.
 
 ## Data, licence, thanks
 

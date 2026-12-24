@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from . import nufft
-from .geometry import PAD, U_LEFT, ramp_filter, smoothstep
+from .geometry import PAD, U_LEFT, ramp_filter, shadow, smoothstep
 
 _LENGTHS = (1024, 1536, 2048, 2560, 3072, 4096, 5120, 6400, 7168, 8192)
 
@@ -26,7 +26,8 @@ class BackProjector:
         self.middle = x0 + self.nx // 2 * step + half_step - cx, -(y0 + self.ny // 2 * step + half_step - cy)      # middle of the box, seen from the axis
         diagonal = np.hypot(x1 - x0, y1 - y0)
         self.length = next((n for n in _LENGTHS if diagonal + 64 < n), _LENGTHS[-1])
-        self.half = min(int(np.ceil(diagonal / 2)) + 24, self.length // 2)
+        self.radius = diagonal / 2
+        self.half = min(int(np.ceil(self.radius)) + 24, self.length // 2)
         # frequencies beyond which the Gaussian has removed everything are left out
         cut = np.sqrt(np.log(2000) / (2 * np.pi**2 * max(sigma, 1e-6) ** 2))
         self.frequencies = min(self.length // (2 * step), int(cut * self.length) + 1)
@@ -42,6 +43,10 @@ class BackProjector:
         self.offset_x, self.offset_y = self.middle[0] + shift[0], self.middle[1] + shift[1]
         reach = self.half + np.hypot(self.offset_x, self.offset_y) + 16
         self.tail = int(min(reach, PAD - 5000 - 64 - U_LEFT))   # how far filtered views are needed beyond the axis
+
+    def shadow(self, angles: np.ndarray, first: float, last: float) -> np.ndarray:
+        """In every view, the distance u in the middle of what the columns first..last see of the box."""
+        return shadow(self.offset_x, self.offset_y, self.radius, angles, first, last)
 
     def filtered(self, views: torch.Tensor, keep: int) -> torch.Tensor:
         """Ramp-filter views (.., columns).  Returned columns: ``tail`` of them before the first, then ``keep`` from the first on."""

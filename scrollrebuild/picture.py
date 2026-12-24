@@ -69,6 +69,6 @@ def sheet(name: str, z: int, whole: np.ndarray, field: tuple[int, int], step: in
         out.paste(right, (size + gap * 2, gap))
     draw = ImageDraw.Draw(out)
     place = f"z {z:,}" if box is None else f"z {z:,}   y {(box[0] + box[1]) // 2:,}   x {(box[2] + box[3]) // 2:,}"
-    draw.text((gap, size + gap + foot * 0.2), f"{name.replace('PHerc', 'PHerc. ')}   {place}", fill=BONE, font=_font(size / 26))
+    draw.text((gap, size + gap + foot * 0.2), f"PHerc. {name[5:].split('_')[0].lstrip('0')}   {place}", fill=BONE, font=_font(size / 26))
     draw.text((gap, size + gap + foot * 0.62), note, fill=(227, 205, 182), font=_font(size / 48))
     return out

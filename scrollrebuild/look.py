@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from . import bucket
-from .geometry import COLS, FIRST_FRAME, FRAME_STRIDE, PAD, PIXEL_CM, PROJECTIONS, ROWS, U_LEFT, Scan, blend_weights, ramp_filter, smoothstep
+from .geometry import COLS, FIRST_FRAME, FRAME_STRIDE, PAD, PIXEL_CM, PROJECTIONS, ROWS, U_LEFT, Scan, blend_weights, ramp_filter, shadow, smoothstep
 
 GAIN, AIR = 212.0, 100.0          # grey value = attenuation in 1/cm * GAIN + AIR, as in the volumes
 FAR, OUTER = 16, 48               # one view in so many for a tile that the window's shadow misses, and for the outermost tile
@@ -44,9 +44,16 @@ class Tile:
         f = (column - whole).astype("f4")
         self.index = whole[:, None] + np.arange(-1, 3)            # cubic interpolation along the row
         self.taps = np.stack([-0.5 * f + f**2 - 0.5 * f**3, 1 - 2.5 * f**2 + 1.5 * f**3, 0.5 * f + 2 * f**2 - 1.5 * f**3, 0.5 * (f**3 - f**2)], 1)
-        middle = (ROWS - 1) / 2
         share = weights[k] / np.maximum(weights[:2].sum(0), 1e-6) if k < 2 else weights[k]
-        self.angle = row.turn if k == 2 else row.turn + scan.row_time * abs(height - middle) + scan.fan * ((u * share).sum() / share.sum() + axis - (COLS - 1) / 2)
+        self.lit = u[share > 0.5][[0, -1]]                        # what the tile sees, first and last column
+        self.scan, self.row, self.tile, self.height = scan, row, row.tiles[k], height
+
+    def angles(self, views: np.ndarray, x: float, y: float, radius: float) -> np.ndarray:
+        """In every view, the direction of the rays that meet a box of ``radius`` at (x, y) from the axis, in tenths of a degree"""
+        if self.k == 2:
+            return self.scan.angle(self.row, self.tile, views, (ROWS - 1) / 2, (COLS - 1) / 2)
+        column = shadow(x, y, radius, views + self.row.turn, *self.lit) + self.tile.axis
+        return self.scan.angle(self.row, self.tile, views, self.height, column)
 
     @property
     def size(self) -> int:
@@ -78,16 +85,17 @@ class Tile:
 
 
 class Slice:
-    """The views of one height, read as far as they are needed."""
+    """The views of one height, read as far as they are needed.  ``at``: (y, x) where the height is meant, for a part of a scroll that leaned."""
 
-    def __init__(self, scan: Scan, z: int, sigma: float = 1.2, threads: int = 32, progress=None):
+    def __init__(self, scan: Scan, z: int, sigma: float = 1.2, threads: int = 32, progress=None, at: tuple[int, int] | None = None):
         self.scan, self.z, self.sigma, self.threads = scan, z, sigma, threads
         self.progress = progress or (lambda done, total, megabytes: None)
-        [(_, self.row, h)] = scan.batches(z, z + 1, 1)
+        [(_, [(self.row, h, _)])] = scan.batches(z, z + 1, 1, "best")
+        height = float(h[0]) + (scan.climb(self.row.lean, *at) if at else 0.0)
         axes = [t.axis for t in self.row.tiles]
         u = np.arange(-U_LEFT, int(2540 - axes[-1])).astype(float)
         weights = blend_weights(axes, u) * smoothstep((u + U_LEFT - 10) / (2 * U_LEFT - 20.0))
-        self.tiles = [Tile(scan, self.row, k, float(h[0]), u, weights, sigma) for k in range(3)]
+        self.tiles = [Tile(scan, self.row, k, height, u, weights, sigma) for k in range(3)]
         self.lines: list[dict[int, np.ndarray]] = [{}, {}, {}]
         self.bytes, self.views = 0, 0
         self._local, self._ready = threading.local(), False
@@ -129,9 +137,9 @@ class Slice:
         X, Y, reach = self._seen(box)
         out = []
         for t in self.tiles[:2]:
-            a = np.deg2rad((np.arange(PROJECTIONS) + t.angle) * 0.1)
-            shadow = X * np.cos(a) + Y * np.sin(a)
-            near = (shadow + reach > t.first - 48) & (shadow - reach < t.first + len(t.weight) + 48)
+            a = np.deg2rad(t.angles(np.arange(PROJECTIONS), X, Y, reach) * 0.1)
+            middle = X * np.cos(a) + Y * np.sin(a)
+            near = (middle + reach > t.first - 48) & (middle - reach < t.first + len(t.weight) + 48)
             v = np.arange(PROJECTIONS)
             out.append(np.where((near & (v % every == 0)) | (v % FAR == 0))[0])
         return out + [np.arange(0, PROJECTIONS, OUTER)]
@@ -166,7 +174,7 @@ class Slice:
             data = np.stack([lines[i] for i in v])
             if t.k < 2 and len(v) > 500:
                 data = data - self._rings(data, t.k)
-            theta = np.deg2rad((v + t.angle) * 0.1)
+            theta = np.deg2rad(t.angles(v, mx, my, diagonal / 2) * 0.1)
             cos, sin = np.cos(theta), np.sin(theta)
             for a in range(0, len(v), 200):
                 s = slice(a, a + 200)

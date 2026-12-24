@@ -13,7 +13,7 @@ import numpy as np
 
 from . import bucket
 from .geometry import Scan
-from .rebuild import rebuild
+from .rebuild import Recipe, rebuild
 
 SEARCH = 8        # slices looked through above and below
 
@@ -95,24 +95,24 @@ def side_by_side(mine: np.ndarray, other: np.ndarray, file: str, gap: int = 12) 
     Image.fromarray(np.hstack([stretched(mine), line, stretched(other)])).save(file, quality=92)
 
 
-def rebuilt(scan: Scan, box: tuple[int, ...], sigma: float, device: str | None) -> np.ndarray:
+def rebuilt(scan: Scan, box: tuple[int, ...], recipe: Recipe, device: str | None) -> np.ndarray:
     with tempfile.TemporaryDirectory() as folder:
         file = os.path.join(folder, "piece.npy")
-        rebuild(scan, box, file, sigma, batch=min(box[1] - box[0] + 10, 128), processes=4, device=device, buffers=1)
+        rebuild(scan, box, file, recipe, batch=min(box[1] - box[0] + 10, 128), processes=4, device=device, buffers=1)
         return np.load(file)
 
 
-def compare(scan: Scan, box: tuple[int, ...], volume: str | None, sigma: float, device: str | None, picture: str | None) -> None:
+def compare(scan: Scan, box: tuple[int, ...], volume: str | None, recipe: Recipe, device: str | None, picture: str | None) -> None:
     z0, z1, *field = box
     middle = (z0 + z1) // 2
     around = (middle - SEARCH, middle + SEARCH + 1, *field)
     if volume:
-        mine = rebuilt(scan, box, sigma, device)
+        mine = rebuilt(scan, box, recipe, device)
         other = published(volume, around)
     else:
         lower, upper = scan.parts()
-        mine = rebuilt(lower, box, sigma, device)
-        other = rebuilt(upper, around, sigma, device)
+        mine = rebuilt(lower, box, recipe, device)
+        other = rebuilt(upper, around, recipe, device)
     fit = agreement(mine[middle - z0], other)
     report(fit)
     if picture:

@@ -16,6 +16,7 @@ dependencies = ["numpy>=1.24", "scipy>=1.10", "finufft>=2.3", "numcodecs>=0.12",
 # cuFINUFFT is built for CUDA 12, whatever CUDA the installed PyTorch brings along
 gpu = ["torch>=2.2", "cufinufft>=2.3", "nvidia-cuda-runtime-cu12; platform_system != 'Darwin'", "nvidia-cufft-cu12; platform_system != 'Darwin'"]
 geometry = ["h5py>=3.8"]
+sheets = ["torch>=2.2", "timm>=1.0", "einops>=0.7"]
 test = ["pytest>=7"]
 
 [project.scripts]

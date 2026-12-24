@@ -19,9 +19,9 @@ def _codec():
 
 class OmeZarr:
     """uint8 OME-Zarr (zarr v2, chunks of 128) with a pyramid.  Slices arrive in rising order; a chunk layer is written when it is complete.
-    Chunks without anything above ``floor`` are left out and read back as 0."""
+    Chunks without anything above ``floor`` are left out and read back as 0.  ``about`` is kept in .zattrs: how the volume was made."""
 
-    def __init__(self, path: str, shape: tuple[int, int, int], voxel_um: float, origin: tuple[int, int, int], levels: int = 5, floor: int = 0, threads: int = 8):
+    def __init__(self, path: str, shape: tuple[int, int, int], voxel_um: float, origin: tuple[int, int, int], levels: int = 5, floor: int = 0, threads: int = 8, about: dict | None = None):
         self.path, self.shape, self.levels, self.floor = path, shape, levels, floor
         self.shapes = [tuple(-(-s // 2**k) for s in shape) for k in range(levels)]
         self.codec, self.pool = _codec(), ThreadPoolExecutor(threads)
@@ -40,7 +40,7 @@ class OmeZarr:
             self._json(f"{k}/.zarray", meta)
         name = os.path.basename(os.path.normpath(path)).removesuffix(".zarr")
         self._json("meta.json", dict(type="vol", format="zarr", uuid=name, name=name, width=shape[2], height=shape[1], slices=shape[0], voxelsize=voxel_um, min=0, max=255))      # for VC3D
-        self._json(".zattrs", {"multiscales": [{"version": "0.4", "name": os.path.basename(path), "axes": axes, "datasets": datasets}], "voxel_origin_zyx": list(origin)})
+        self._json(".zattrs", {"multiscales": [{"version": "0.4", "name": os.path.basename(path), "axes": axes, "datasets": datasets}], "voxel_origin_zyx": list(origin), **({"scrollrebuild": about} if about else {})})
 
     def _json(self, name: str, value) -> None:
         file = os.path.join(self.path, name)

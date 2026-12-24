@@ -22,7 +22,7 @@ def detector(slice_: Slice):
         if frame >= 100:
             line += 20000
         if frame >= 200:
-            theta = np.deg2rad((frame - 200 + t.angle) * 0.1)
+            theta = np.deg2rad(slice_.scan.angle(t.row, t.tile, np.array(frame - 200), t.height, np.arange(COLS)) * 0.1)      # every column has its own direction
             u = np.interp(np.arange(COLS), t.columns, t.distance)
             absorbed = np.zeros(COLS)
             for x, y, r, mu in DISCS:

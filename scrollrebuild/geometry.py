@@ -28,6 +28,13 @@ def smoothstep(x: np.ndarray) -> np.ndarray:
     return x * x * (3 - 2 * x)
 
 
+def shadow(x: float, y: float, radius: float, angles: np.ndarray, first: float, last: float) -> np.ndarray:
+    """A box of ``radius`` lies at (x, y) from the axis.  In every view, the distance u in the middle of what the columns first..last see of it."""
+    t = np.deg2rad(np.asarray(angles) * 0.1)
+    middle = x * np.cos(t) + y * np.sin(t)
+    return np.clip((np.maximum(middle - radius, first) + np.minimum(middle + radius, last)) / 2, first, last)
+
+
 def ramp_filter(sigma: float) -> np.ndarray:
     """Band-limited ramp (Kak and Slaney) times a Gaussian of ``sigma`` pixels, as a real FFT of length PAD."""
     n = np.arange(-PAD // 2, PAD // 2)
@@ -110,11 +117,21 @@ def damaged_pixels(flat: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray
     return rows, cols, neighbours
 
 
+# How much light the beam gives the detector rows, as a share of the brightest one, from the flat fields of all scans.  Slits cut the beam off at rows 260
+# and 1,885.  Just inside of them the numbers go down to nothing, so that a row of tiles fades in and out.
+LIGHT = ((270, 0.0), (310, 0.72), (420, 0.80), (540, 0.89), (720, 0.98), (900, 1.0), (1080, 0.94), (1260, 0.83), (1440, 0.69), (1620, 0.52), (1800, 0.35), (1835, 0.32), (1875, 0.0))
+
+
+def light(row: np.ndarray) -> np.ndarray:
+    return np.interp(row, *np.transpose(LIGHT))
+
+
 @dataclass
 class Tile:
     key: str       # object with the raw frames
     axis: float    # column of the rotation axis
     z0: float      # height of the tile's first row, minus the stage offset
+    turn: float = 0.0   # its recorded angles lie so much above the scroll's curve, in tenths of a degree
 
 
 @dataclass
@@ -123,6 +140,12 @@ class Row:
     tiles: list[Tile]   # from the one that holds the axis outwards
     shift: tuple[float, float] = (0.0, 0.0)   # place of the scroll against the frame of the volume, in pixels (x, y): upper parts of scrolls scanned in two parts
     turn: float = 0.0                         # and its turn, in tenths of a degree
+    lean: tuple[float, float] = (0.0, 0.0)    # it also leaned a little: a point at (x, y) from the axis lies lean[0] x + lean[1] y rows further on
+
+    @property
+    def place(self) -> tuple:
+        """the same for all rows that were scanned without moving the scroll"""
+        return self.shift, self.turn, self.lean
 
 
 class Scan:
@@ -131,15 +154,23 @@ class Scan:
     def __init__(self, config: dict):
         self.map = LensMap(config["map"])
         self.row_time = config["row_time"]   # projections per detector row (rolling shutter while the stage turns)
-        self.fan = config["fan"]             # remaining change of angle across the columns
+        self.fan = config["fan"]             # change of angle from one column to the next: the beam opens from its source 51 m away
+        # The stage does not turn evenly: the recorded angles swing by up to 0.02 degrees around 0.1 degrees per frame, about 22 times per turn
+        recorded = config.get("recorded", [0.0])
+        self.recorded = np.interp(np.arange(PROJECTIONS), np.linspace(0, PROJECTIONS, len(recorded), endpoint=False), recorded)
         frame = config["frame"]
         self.cx, self.cy, self.cz = frame["cx"], frame["cy"], frame["cz"]
-        self.rows = [Row(r["height"], [Tile(t["key"], t["axis"], t["z0"]) for t in r["tiles"]], tuple(r.get("shift", (0.0, 0.0))), r.get("turn", 0.0)) for r in config["rows"]]
+        self.rows = [Row(r["height"], [Tile(t["key"], t["axis"], t["z0"], t.get("turn", 0.0)) for t in r["tiles"]], tuple(r.get("shift", (0.0, 0.0))), r.get("turn", 0.0), tuple(r.get("lean", (0.0, 0.0)))) for r in config["rows"]]
 
     @classmethod
     def load(cls, path: str) -> "Scan":
         with open(path) as f:
             return cls(json.load(f))
+
+    def angle(self, row: Row, tile: Tile, frames: np.ndarray, line: float, column) -> np.ndarray:
+        """Direction of the rays that meet a tile at raw ``line`` and ``column``, in tenths of a degree: the angle that the stage recorded for the frame,
+        the moment at which the camera read that line, and the opening of the beam."""
+        return frames + self.recorded[frames] + row.turn + tile.turn + self.row_time * abs(line - (ROWS - 1) / 2) + self.fan * (column - (COLS - 1) / 2)
 
     def covered(self) -> tuple[int, int]:
         """first and last output slice that the rows of tiles hold, without the outermost 40 detector rows"""
@@ -155,18 +186,57 @@ class Scan:
             raise ValueError("this scroll was scanned in one part")
         return lower, upper
 
-    def batches(self, z0: int, z1: int, size: int) -> list[tuple[np.ndarray, Row, np.ndarray]]:
-        """Output slices z0..z1 in batches that each lie in one row of tiles: (slices, row, detector heights)."""
+    def alone(self, part: str) -> tuple["Scan", tuple[int, int]]:
+        """the "lower" or "upper" scan of a scroll without the other one, and its first and last slice, not counting the dark edge that lies inside the scroll"""
+        scan = self.parts()[part == "upper"]
+        first, last = scan.covered()
+        z = np.arange(first, last + 1)
+        lit = z[light(self.cz - z - np.array([r.height for r in scan.rows])[:, None]).max(0) > 0]
+        return scan, ((int(lit[0]), last) if part == "upper" else (first, int(lit[-1])))
+
+    def climb(self, lean: tuple[float, float], y, x):
+        """by how many slices a leaning part has to be cut lower at (y, x) than on the axis"""
+        return lean[0] * (x - self.cx) - lean[1] * (y - self.cy)
+
+    def stretches(self, z0: int, z1: int) -> list[tuple["Scan", tuple[float, float], int, int]]:
+        """slices z0..z1 where they belong to one part of the scroll: (that part alone, its lean, first slice, end)"""
+        out = []
+        for z, [(row, _, _)] in self.batches(z0, z1, z1 - z0, "best"):
+            place = row.place
+            if out and out[-1][0] == place:
+                out[-1][2] = int(z[-1]) + 1
+            else:
+                out.append([place, int(z[0]), int(z[-1]) + 1])
+        parts = []
+        for place, a, b in out:
+            part = copy(self)
+            part.rows = [r for r in self.rows if r.place == place]
+            parts.append((part, place[2], a, b))
+        return parts
+
+    def seen(self, z: np.ndarray, rows: str = "all") -> np.ndarray:
+        """Shares of the rows of tiles in slices z, (rows, slices).  Rows overlap: where two saw a slice, both count by the light they had.  With
+        rows="best" only the brighter one does.  Lower and upper part of a scroll are not mixed, because the scroll stood in two places."""
+        h = self.cz - np.asarray(z, float) - np.array([r.height for r in self.rows])[:, None]
+        share = light(h)
+        best = (share - 1e-6 * abs(h - 932)).argmax(0)              # at the ends of a scan, beyond the light, the nearest one
+        number = np.arange(len(self.rows))[:, None]
+        if rows == "best":
+            return (number == best).astype(float)
+        together = np.array([[p.place == q.place for q in self.rows] for p in self.rows])
+        share = np.where(number == best, np.maximum(share, 1e-3), share * together[:, best])
+        share[share < 0.03 * share.max(0)] = 0                      # not worth reading
+        return share / share.sum(0)
+
+    def batches(self, z0: int, z1: int, size: int, rows: str = "all") -> list[tuple[np.ndarray, list[tuple[Row, np.ndarray, np.ndarray]]]]:
+        """Output slices z0..z1 in batches that the same rows of tiles saw: (slices, [(row, detector heights, its shares), ...])."""
         z = np.arange(z0, z1)
-        H = self.cz - z.astype(float)
-        middle = (ROWS - 1) / 2
-        nearest = np.array([int(np.argmin([abs(h - r.height - middle) for r in self.rows])) for h in H])
+        share = self.seen(z, rows)
         out, a = [], 0
         while a < len(z):
-            b = a
-            while b < len(z) and b - a < size and nearest[b] == nearest[a]:
+            b = a + 1
+            while b < len(z) and b - a < size and ((share[:, b] > 0) == (share[:, a] > 0)).all():
                 b += 1
-            row = self.rows[nearest[a]]
-            out.append((z[a:b], row, H[a:b] - row.height))
+            out.append((z[a:b], [(row, self.cz - z[a:b].astype(float) - row.height, w) for row, w in zip(self.rows, share[:, a:b]) if w[0] > 0]))
             a = b
         return out

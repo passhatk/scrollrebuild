@@ -4,7 +4,7 @@
 
 The organisers' calibration tool (vc_tomography_calibration) solves lens map, roll, timing and tile steps for a pair of rows, which takes long.
 Between rows only the column of the rotation axis moves by a fraction of a pixel.  It is measured here in the first tile of every row, which sees both
-sides of the axis: view i must be the mirror image of view i + 180 degrees.  Heights come from the stage positions in the .nxs files."""
+sides of the axis: view i must be the mirror image of view i + 180 degrees.  Heights and angles come from the stage positions in the .nxs files."""
 from __future__ import annotations
 
 import argparse
@@ -17,21 +17,22 @@ import numpy as np
 
 from . import bucket
 from .cli import scan_file
-from .geometry import COLS, FIRST_FRAME, FRAME_STRIDE, LensMap
+from .geometry import COLS, FIRST_FRAME, FRAME_STRIDE, PROJECTIONS, LensMap
 
 PIXEL_MM = 7.91e-3
 BLUR = (1.2, 12)      # band of column frequencies used for the match
 
 
 def scans(prefix: str, part: str | None) -> dict[int, dict[int, dict]]:
-    """row -> tile column -> {frames, height in mm}, from the titles (..r05c1) and stage positions of all scans below ``prefix``"""
+    """row -> tile column -> {frames, height in mm, angles in degrees}, from the titles (..r05c1) and stage positions of all scans below ``prefix``"""
     import h5py
 
     def read(key: str) -> dict:
         with h5py.File(io.BytesIO(bucket.read(key)), "r") as f:
             title = f["/entry1/title"][()]
             stage = f["/entry1/before_scan/ss1"]
-            return dict(title=title.decode() if isinstance(title, bytes) else str(title), key=key, height=float(stage["ss1_y1"][()]) + float(stage["ss1_y3"][()]))
+            angles = f["/entry1/tomo_entry/data/rotation_angle"][()][f["/entry1/instrument/image_key/image_key"][()] == 0]
+            return dict(title=title.decode() if isinstance(title, bytes) else str(title), key=key, height=float(stage["ss1_y1"][()]) + float(stage["ss1_y3"][()]), angles=angles)
 
     with ThreadPoolExecutor(16) as pool:
         found = list(pool.map(read, [k for k, _, _ in bucket.listing(prefix) if k.endswith(".nxs")]))
@@ -41,8 +42,18 @@ def scans(prefix: str, part: str | None) -> dict[int, dict[int, dict]]:
             continue
         r, c = map(int, re.search(r"r(\d+)c(\d+)", s["title"]).groups())
         folder, name = s["key"].rsplit("/", 1)
-        rows.setdefault(r, {})[c] = dict(frames=f"{folder}/pco1-{name.replace('.nxs', '.hdf')}", height=s["height"])
+        rows.setdefault(r, {})[c] = dict(frames=f"{folder}/pco1-{name.replace('.nxs', '.hdf')}", height=s["height"], angles=s["angles"])
     return rows
+
+
+def recorded(angles: list[np.ndarray], knots: int = 360) -> tuple[np.ndarray, np.ndarray]:
+    """What the recorded angles (degrees) of many scans have in common beyond 0.1 degrees per frame, at evenly spaced frames, and how much every scan lies
+    above that, both in tenths of a degree.  The stage counts in steps of 0.005 degrees; the mean of many scans is much finer."""
+    frames = np.arange(PROJECTIONS)
+    beyond = np.array([a[:PROJECTIONS] for a in angles]) * 10 - frames
+    curve = beyond.mean(0)
+    between = np.stack([np.interp(frames, np.arange(knots) * (PROJECTIONS / knots), one) for one in np.eye(knots)], 1)
+    return np.linalg.lstsq(between, curve, rcond=None)[0], (beyond - curve).mean(1)
 
 
 def _band(key: str, frame: int, row0: int, row1: int) -> np.ndarray:
@@ -116,13 +127,16 @@ def main() -> None:
     steps = [np.mean([r["tiles"][k]["axis"] - r["tiles"][0]["axis"] for r in known]) for k in range(3)]
     lifts = [np.mean([r["tiles"][k]["z0"] - r["tiles"][0]["z0"] for r in known]) for k in range(3)]
     lens, guess, rows = LensMap(g["map"]), known[0]["tiles"][0]["axis"], []
+    found = scans(a.prefix, a.part)
+    curve, above = recorded([tiles[k]["angles"] for tiles in found.values() for k in range(3)])
+    above = dict(zip([(r, k) for r in found for k in range(3)], above))
     with ThreadPoolExecutor(32) as pool:
-        for r, tiles in sorted(scans(a.prefix, a.part).items()):
+        for r, tiles in sorted(found.items()):
             height = tiles[0]["height"] / PIXEL_MM
             axis, mismatch = find_axis(lens, tiles[0]["frames"], guess, pool)
             print(f"row {r}: height {height:.2f} px, axis {axis:.3f}, mismatch {mismatch:.2e}", flush=True)
-            rows.append(dict(height=height, tiles=[dict(key=tiles[k]["frames"], axis=axis + steps[k], z0=height + lifts[k]) for k in range(3)]))
-    g["rows"] = rows
+            rows.append(dict(height=height, tiles=[dict(key=tiles[k]["frames"], axis=axis + steps[k], z0=height + lifts[k], turn=round(float(above[r, k]), 4)) for k in range(3)]))
+    g["rows"], g["recorded"] = rows, curve.round(3).tolist()
     g["frame"] = dict(cx=a.centre[0], cy=a.centre[1], cz=int(np.ceil((max(r["height"] for r in rows) + 2160) / 8) * 8))
     with open(a.out, "w") as f:
         json.dump(g, f, indent=1)

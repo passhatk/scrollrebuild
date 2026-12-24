@@ -67,7 +67,7 @@ def card() -> str | None:
         _say(None, "PyTorch is not installed, and volumes need it")
         return f"without a graphics card:  {CPU_TORCH}\n  with an NVIDIA card:      {GPU_EXTRA}"
     if not torch.cuda.is_available():
-        _say(None, f"graphics card: PyTorch {torch.__version__} sees none, so the processor computes the volumes: 256 x 1024 x 1024 voxels in three to four minutes on 4 cores and a fast line")
+        _say(None, f"graphics card: PyTorch {torch.__version__} sees none, so the processor computes the volumes: 256 x 1024 x 1024 voxels in about four minutes on 4 cores and a fast line")
         _say(None, "is there an NVIDIA card in this computer? Then this PyTorch was built without CUDA (choose yours on https://pytorch.org/get-started/locally/), or the driver is too old for it (nvidia-smi shows it)")
         return None
     from . import nufft

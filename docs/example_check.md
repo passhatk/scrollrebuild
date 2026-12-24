@@ -11,13 +11,13 @@ scrollrebuild compare PHerc0172 --box 5216 5220 1700 2340 6080 6976 \
 
 It prints where the two fit best, and how well they agree for coarse and fine detail. [Our numbers](checks.md).
 
-**Two scans of the same papyrus.** Six scrolls were scanned in two parts that overlap by about 13 mm. Without `--volume` the tool rebuilds the same piece from each part alone and compares:
+**Two scans of the same papyrus.** Six scrolls were scanned in two parts, and about 8 mm of each were in the light of both scans. Without `--volume` the tool rebuilds the same piece from each part alone and compares:
 
 ```bash
 scrollrebuild compare PHerc1212 --box 11800 11804 3600 4624 3000 4024
 ```
 
-**Only half of the views.** `scrollrebuild block ... --frames even` and `--frames odd` give two volumes from separate views. What they don't share is noise.
+**Only half of the views.** `scrollrebuild block ... --frames even` and `--frames odd` give two volumes from separate views. What they don't share is noise, and the streaks that half the views leave in fine detail: those come out light in one volume where they are dark in the other.
 
 **The numbers themselves** are in `scrollrebuild/scans/*.json`: for every row of tiles its height and the axis column of each tile, plus lens map, roll and timing. `python -m scrollrebuild.axis --help` and `python -m scrollrebuild.join --help` show how rows and seams were measured, so you can measure them again (`pip install h5py`).
 
