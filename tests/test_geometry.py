@@ -28,7 +28,7 @@ def test_geometry(path):
             assert column.min() > -32 and column.max() < COLS + 31
             du, dv = scan.map.displacement(column, line)
             H, U = np.meshgrid(h, lit, indexing="ij")
-            y = H - scan.map.roll * U
+            y = H - scan.map.row_roll * U
             x = tile.axis + U + scan.map.roll * (y - (ROWS - 1) / 2)
             inside = (line >= 0) & (line <= ROWS - 1)
             assert np.abs(column + du - x)[inside].max() < 1e-3 and np.abs(line + dv - y)[inside].max() < 1e-3      # there and back, in pixels
@@ -41,6 +41,15 @@ def test_geometry(path):
             assert h.min() >= 0 and h.max() <= ROWS - 1 and share.min() > 0
     assert 0.2 < sum(len(z) for z, sights in batches if len(sights) == 2) / (high - low) < 0.35 or len(scan.rows) == 2      # many slices were seen twice
     assert all(len(sights) == 1 for _, sights in scan.batches(low, high, 128, "best"))
+
+
+@pytest.mark.parametrize("path", FILES, ids=os.path.basename)
+def test_dim_only_at_the_ends(path):
+    scan = Scan.load(path)
+    low, high = scan.covered()
+    (a, b), (c, d) = scan.dim(low, high + 1)
+    assert a == low and d == high and 100 < b - a < 400 and 100 < d - c < 400
+    assert scan.dim(low + 400, high - 400) == [] and scan.dim(low, low + 1) == [(low, low)]
 
 
 def test_there_are_nine():

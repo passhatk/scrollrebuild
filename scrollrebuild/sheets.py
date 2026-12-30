@@ -1,13 +1,15 @@
 """Sheets in a rebuilt volume, found by the organisers' public model (scrollprize/winding_surface_model_v3).
 
 The code around that model needs Python 3.14 and parts that have to be compiled.  The network itself is plain PyTorch: ten files of the organisers'
-repository (ScrollPrize/villa, MIT licence).  They and the weights (1.2 GB) are fetched once, from the organisers' own places, at a fixed version, and
-checked before they are used.  Nothing of them is part of this repository."""
+repository (ScrollPrize/villa).  Six of them are under its MIT licence, backbone.py, dinov2_eva.py and patch_encode_decode.py under Apache 2.0, and
+rope.py under the DINOv3 licence (dinovol/THIRD_PARTY_NOTICES.md there).  They and the weights (1.2 GB) are fetched once, from the organisers' own
+places, at a fixed version, and checked before they are used.  Nothing of them is part of this repository."""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import urllib.request
@@ -144,10 +146,10 @@ def load(device: str):
 
 
 class Volume:
-    """a block on disk: an OME-Zarr of this tool (or any zarr v2 folder with one-byte voxels), or a .npy file"""
+    """a block on disk: an OME-Zarr of this tool (or any zarr v2 folder with one-byte voxels), or a .npy file.  ``air``: its grey value, where the file says it"""
 
     def __init__(self, path: str):
-        self.array, self.origin = None, [0, 0, 0]
+        self.array, self.origin, self.air = None, [0, 0, 0], None
         if path.endswith(".npy"):
             self.array = np.load(path, mmap_mode="r")
             self.shape, kind = self.array.shape, self.array.dtype
@@ -162,7 +164,10 @@ class Volume:
             about = os.path.join(path, ".zattrs")
             if os.path.exists(about):
                 with open(about) as f:
-                    self.origin = json.load(f).get("voxel_origin_zyx", self.origin)
+                    about = json.load(f)
+                self.origin = about.get("voxel_origin_zyx", self.origin)
+                scale = re.match(r"attenuation \(1/cm\) x [\d.]+ \+ ([\d.]+)", about.get("scrollrebuild", {}).get("value", ""))
+                self.air = float(scale[1]) if scale else None
         if len(self.shape) != 3 or kind != np.uint8:
             raise ValueError(f"{path} holds {kind} with shape {self.shape}; a block with three axes and uint8 is needed")
 

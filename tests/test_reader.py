@@ -1,6 +1,9 @@
 """Whatever goes wrong in a reading process must end the run with a message, never let it wait for ever."""
 import http.client
 import os
+import subprocess
+import sys
+import time
 
 import pytest
 
@@ -64,3 +67,24 @@ def test_a_connection_that_breaks_off_is_tried_again(monkeypatch, failures):
     else:
         with pytest.raises(OSError, match="connection broke off"):
             bucket.read("x")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="elsewhere the readers are threads")
+def test_reading_processes_end_when_the_command_is_killed():
+    code = "import time; from scrollrebuild.reader import Reader; r = Reader(1, 4096, processes=2, threads=1); print(*(p.pid for p, _, _ in r._workers), flush=True); time.sleep(60)"
+    command = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    readers = [int(pid) for pid in command.stdout.readline().split()]
+    command.kill()
+    command.wait()
+
+    def runs(pid):
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+        except FileNotFoundError:
+            return False
+
+    end = time.time() + 10
+    while time.time() < end and any(map(runs, readers)):
+        time.sleep(0.2)
+    assert len(readers) == 2 and not any(map(runs, readers))

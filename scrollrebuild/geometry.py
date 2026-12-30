@@ -1,6 +1,7 @@
-"""Where every raw pixel belongs: lens map, detector roll, tile positions, blending weights, and the filter of the back-projection.
+"""Where every raw pixel belongs: lens map, the camera's two angles, tile positions, blending weights, and the filter of the back-projection.
 
-The numbers come from the organisers' calibration tool (vc_tomography_calibration), one JSON file per scroll and pair of rows.
+The numbers stand in one JSON file per scroll (scans/).  Lens map, timing and the steps between tiles come from the organisers' calibration tool
+(vc_tomography_calibration), everything else from axis.py, steps.py and join.py.  docs/geometry.md explains every field.
 
 Coordinates of a row of tiles
     u   horizontal distance from the rotation axis on the ideal detector, in pixels (tiles are half-acquisition: the axis lies in the first one)
@@ -48,12 +49,15 @@ def ramp_filter(sigma: float) -> np.ndarray:
 
 
 class LensMap:
-    """Polynomial distortion of the camera, and its roll."""
+    """Polynomial distortion of the camera, and how it stands against the scroll's axis: ``roll`` is how much the axis leans along the rows of the picture,
+    ``row_roll`` how much the rows are turned against the circles in which the scroll turns.  In a rigid camera the two are the same angle, and the
+    organisers' calibration tool takes them as one.  In the raw frames of these scans they are not (docs/checks.md); axis.py measures both"""
 
     def __init__(self, m: dict):
         self.i, self.j = np.array(m["i"], int), np.array(m["j"], int)
         self.eu, self.ev = np.array(m["eu"]), np.array(m["ev"])
         self.c0, self.cs, self.v0, self.vs, self.roll = m["c0"], m["cs"], m["v0"], m["vs"], m["roll"]
+        self.row_roll = m.get("row_roll", self.roll)
 
     def displacement(self, column: np.ndarray, row: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         x = (np.clip(column, -32, COLS + 31) - self.c0) / self.cs
@@ -68,7 +72,7 @@ class LensMap:
     def raw_position(self, axis: float, h, u) -> tuple[np.ndarray, np.ndarray]:
         """Raw (column, row) that shows the ideal points (h, u) of a tile whose rotation axis lies at column ``axis``."""
         H, U = np.meshgrid(np.asarray(h, float), np.asarray(u, float), indexing="ij")
-        y = H - self.roll * U
+        y = H - self.row_roll * U
         x = axis + U + self.roll * (y - (ROWS - 1) / 2)
         column, row = x.copy(), y.copy()
         for _ in range(6):   # the map is given from raw to ideal, so it is inverted by iteration
@@ -141,11 +145,17 @@ class Row:
     shift: tuple[float, float] = (0.0, 0.0)   # place of the scroll against the frame of the volume, in pixels (x, y): upper parts of scrolls scanned in two parts
     turn: float = 0.0                         # and its turn, in tenths of a degree
     lean: tuple[float, float] = (0.0, 0.0)    # it also leaned a little: a point at (x, y) from the axis lies lean[0] x + lean[1] y rows further on
+    drift: tuple[float, float] = (0.0, 0.0)   # a scroll settles while its first rows are scanned: how far it stood from its place at rest, in pixels (x, y)
 
     @property
     def place(self) -> tuple:
         """the same for all rows that were scanned without moving the scroll"""
         return self.shift, self.turn, self.lean
+
+    @property
+    def stand(self) -> tuple[float, float]:
+        """where the scroll stood against the frame of the volume while this row was scanned, in pixels (x, y)"""
+        return self.shift[0] + self.drift[0], self.shift[1] + self.drift[1]
 
 
 class Scan:
@@ -160,7 +170,7 @@ class Scan:
         self.recorded = np.interp(np.arange(PROJECTIONS), np.linspace(0, PROJECTIONS, len(recorded), endpoint=False), recorded)
         frame = config["frame"]
         self.cx, self.cy, self.cz = frame["cx"], frame["cy"], frame["cz"]
-        self.rows = [Row(r["height"], [Tile(t["key"], t["axis"], t["z0"], t.get("turn", 0.0)) for t in r["tiles"]], tuple(r.get("shift", (0.0, 0.0))), r.get("turn", 0.0), tuple(r.get("lean", (0.0, 0.0)))) for r in config["rows"]]
+        self.rows = [Row(r["height"], [Tile(t["key"], t["axis"], t["z0"], t.get("turn", 0.0)) for t in r["tiles"]], tuple(r.get("shift", (0.0, 0.0))), r.get("turn", 0.0), tuple(r.get("lean", (0.0, 0.0))), tuple(r.get("drift", (0.0, 0.0)))) for r in config["rows"]]
 
     @classmethod
     def load(cls, path: str) -> "Scan":
@@ -176,6 +186,13 @@ class Scan:
         """first and last output slice that the rows of tiles hold, without the outermost 40 detector rows"""
         top, bottom = max(r.height for r in self.rows), min(r.height for r in self.rows)
         return int(np.ceil(self.cz - top - ROWS + 40)), int(self.cz - bottom - 40)
+
+    def dim(self, z0: int, z1: int, least: float = 0.36) -> list[tuple[int, int]]:
+        """where slices z0..z1 got less than this share of the full light from every row of tiles: (first, last) of each stretch.  That is the case at the
+        very ends of a scan"""
+        z = np.arange(z0, z1)
+        dark = z[light(self.cz - z - np.array([r.height for r in self.rows])[:, None]).max(0) < least]
+        return [(int(s[0]), int(s[-1])) for s in np.split(dark, np.flatnonzero(np.diff(dark) > 1) + 1) if len(s)]
 
     def parts(self) -> tuple["Scan", "Scan"]:
         """lower and upper part of a scroll that was scanned in two parts, both in the common frame"""

@@ -6,7 +6,7 @@ For someone who traces sheets, trains an ink model, or wants to run their own co
 scrollrebuild block PHerc1212 --at 13511 4500 4000 --size 256 1024 1024 --out PHerc1212.zarr
 ```
 
-`--at` is the middle and `--size` the extent, both z y x in voxels. `--box Z0 Z1 Y0 Y1 X0 X1` does the same with corners. This one reads 15 GB of raw frames, and nothing of them is stored. On 4 cores without a graphics card it took four minutes, with a line of 2 Gbit/s. At 100 Mbit/s the reading alone takes 20 minutes, so try `--size 16 1024 1024` first (2.5 GB, 45 seconds here).
+`--at` is the middle and `--size` the extent, both z y x in voxels. `--box Z0 Z1 Y0 Y1 X0 X1` does the same with corners. This one reads 14 GB of raw frames, and nothing of them is stored. On 4 cores without a graphics card it took four minutes, with a line of 2 Gbit/s. At 100 Mbit/s the reading alone takes 20 minutes, so try `--size 16 1024 1024` first (2.4 GB, 45 seconds here).
 
 **What you get.** An OME-Zarr (zarr v2, chunks of 128, 5 levels), `uint8`, and a `meta.json` for VC3D. Beside it lies `PHerc1212.png`, its middle slice. The first voxel's place in the scroll is stored as `voxel_origin_zyx` in `.zattrs`, so you can always go back to the coordinates of the viewer. The command that makes the volume again stands there too.
 
@@ -30,7 +30,7 @@ print(volume.shape, origin, middle.mean())
 
 **Noise volumes.** `--frames even` and `--frames odd` use every second view and give two independent volumes of the same place: for denoising without clean data, or to see what is noise. With half the views, streaks appear twice as close to dense places, and with opposite signs in the two volumes.
 
-Six scrolls (115, 802, 803, 804, 1212, 1455) offer something better: 8 mm of each, z 11,320 to 12,385, were scanned twice. `--part lower` and `--part upper` rebuild a place from one of the two scans alone. The papyrus is the same in both volumes, noise and rings are not, and neither are the streaks (except in PHerc. 1212, which came to rest at the same angle twice).
+Six scrolls (115, 802, 803, 804, 1212, 1455) offer something better: 8 mm of each, z 11,324 to 12,385, were scanned twice. `--part lower` and `--part upper` rebuild a place from one of the two scans alone. The papyrus is the same in both volumes, noise and rings are not, and neither are the streaks (except in PHerc. 1212, which came to rest at the same angle twice).
 
 **Like the organisers' volumes.** `--recipe published` makes the volume as they made their newest one (20261206143101 of PHerc. 172): Paganin's phase filter with delta/beta 80 instead of the Gaussian, and grey values from 0 to 255 for -0.15 to 0.45 per cm. It is sharper and noisier than the default, and at every size of detail at least as close to that volume ([table](checks.md)). Take it for a model that was trained on published volumes, or if your settings come from them. It needs about a third more computing.
 

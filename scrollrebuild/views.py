@@ -186,7 +186,7 @@ class Views:
         """yields (index of the height in the batch, attenuation image in 1/cm)"""
         p, count = self.projector, len(sights[0].heights)
         group = (16 if self.device == "cpu" else 32) // len(sights)         # merged views of 16 heights take 1.1 GB
-        p.place(sights[0].row.shift)                                        # the scroll did not move between these rows of tiles
+        p.place(sights[0].row.stand)
         self.seconds = dict.fromkeys(self.seconds, 0.0)
         opened = [_Opened(self, buffer, batch, group) for batch in sights]
         for a in range(0, count, group):
@@ -239,7 +239,7 @@ class _Opened:
         return self.views.phase(views) if self.views.phase else views
 
     def spokes(self, views: torch.Tensor, i: int, j: int) -> list[tuple]:
-        """what the back-projection needs of both inner tiles at the heights i..j: filtered views, their first column, mask, angles"""
+        """what the back-projection needs of both inner tiles at the heights i..j: filtered views, their first column, mask, angles, place of the scroll"""
         v, batch = self.views, self.batch
         filtered = torch.stack([v.projector.filtered(view, batch.inner + 64) for view in views])
         if (batch.share[i:j] != 1).any():
@@ -247,5 +247,5 @@ class _Opened:
         spokes, line = [], float(batch.heights[i:j].mean())
         for k, tile in enumerate(batch.row.tiles[:2]):
             column = v.projector.shadow(v.frames + batch.row.turn, *self.lit[k]) + tile.axis      # the beam opens a little: the rays that meet the box count
-            spokes.append((filtered, -U_LEFT - v.projector.tail, self.masks[k], v.scan.angle(batch.row, tile, v.frames, line, column)))
+            spokes.append((filtered, -U_LEFT - v.projector.tail, self.masks[k], v.scan.angle(batch.row, tile, v.frames, line, column), batch.row.stand))
         return spokes

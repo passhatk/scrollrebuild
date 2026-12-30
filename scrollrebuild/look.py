@@ -131,7 +131,7 @@ class Slice:
     # ------------------------------------------------------------ which views a window needs
     def _seen(self, box: tuple[int, int, int, int]) -> tuple[float, float, float]:
         y0, y1, x0, x1 = box
-        return (x0 + x1 - 1) / 2 - self.scan.cx + self.row.shift[0], -((y0 + y1 - 1) / 2 - self.scan.cy) + self.row.shift[1], np.hypot(x1 - x0, y1 - y0) / 2 + 8
+        return (x0 + x1 - 1) / 2 - self.scan.cx + self.row.stand[0], -((y0 + y1 - 1) / 2 - self.scan.cy) + self.row.stand[1], np.hypot(x1 - x0, y1 - y0) / 2 + 8
 
     def views_for(self, box: tuple[int, int, int, int], every: int = 1) -> list[np.ndarray]:
         X, Y, reach = self._seen(box)
@@ -152,8 +152,8 @@ class Slice:
 
         y0, y1, x0, x1 = box
         ny, nx = (y1 - y0) // step, (x1 - x0) // step
-        mx = x0 + nx // 2 * step + (step - 1) / 2 - self.scan.cx + self.row.shift[0]
-        my = -(y0 + ny // 2 * step + (step - 1) / 2 - self.scan.cy) + self.row.shift[1]
+        mx = x0 + nx // 2 * step + (step - 1) / 2 - self.scan.cx + self.row.stand[0]
+        my = -(y0 + ny // 2 * step + (step - 1) / 2 - self.scan.cy) + self.row.stand[1]
         diagonal = np.hypot(x1 - x0, y1 - y0)
         L = next((n for n in (1024, 1536, 2048, 3072, 4096, 6144, 8192) if diagonal + 64 < n), 8192)
         half = min(int(np.ceil(diagonal / 2)) + 24, L // 2)

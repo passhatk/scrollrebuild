@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import mmap
 import multiprocessing as mp
+import os
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple, Sequence
 
@@ -21,7 +23,17 @@ class Job(NamedTuple):
     offset: int     # place in the buffer
 
 
-def _serve(buffers, commands, answers, threads: int) -> None:
+def _end_with(parent: int) -> None:
+    """ends this process when its parent is gone.  If the command is killed from outside, nothing else tells the reading processes, and they would keep
+    their share of the memory"""
+    while os.getppid() == parent:
+        time.sleep(1)
+    os._exit(1)
+
+
+def _serve(buffers, commands, answers, threads: int, parent: int | None = None) -> None:
+    if parent:
+        threading.Thread(target=_end_with, args=(parent,), daemon=True).start()
     local = threading.local()
     views = [memoryview(b) for b in buffers]
 
@@ -53,7 +65,7 @@ class Reader:
         for _ in range(processes):
             command_in, command_out = context.Pipe(duplex=False)
             answer_in, answer_out = context.Pipe(duplex=False)
-            p = (context.Process if fork else threading.Thread)(target=_serve, args=(self.buffers, command_in, answer_out, threads), daemon=True)
+            p = (context.Process if fork else threading.Thread)(target=_serve, args=(self.buffers, command_in, answer_out, threads, os.getpid() if fork else None), daemon=True)
             p.start()
             if fork:
                 command_in.close()

@@ -5,6 +5,7 @@
   scrollrebuild look PHerc1212 --at 13511 4500 4000                 the same and an 8 mm window at full resolution
   scrollrebuild block PHerc1212 --at 13511 4500 4000 --out a.zarr   a volume (OME-Zarr), quicker with an NVIDIA card
   scrollrebuild sheets a.zarr                                       the sheets of papyrus in it, found by the organisers' public model
+  scrollrebuild trace a.zarr --vc3d FOLDER                          a patch along each sheet, grown by the organisers' tracer (VC3D)
   scrollrebuild check                                               is this computer ready?
   (also: overview, several heights on one picture; compare, against a published volume)
 
@@ -108,6 +109,12 @@ def cmd_list(a) -> None:
         print(f"{name}   {low:8,} {high:9,}   {(high - low) * 7.91e-3:3.0f} mm   {parts} part{'s' * (parts > 1)}")
 
 
+def say_if_dim(scan, z0: int, z1: int) -> None:
+    where = " and ".join(f"z {a:,}" + (f" to {b:,}" if b > a else "") for a, b in scan.dim(z0, z1))
+    if where:
+        print(f"{where}: this is the very end of the scan, where the light fades. Expect noise there, and places that are a voxel or more off.", file=sys.stderr)
+
+
 def cmd_look(a) -> None:
     from .look import FIELD, Slice, ticker
     from .picture import sheet
@@ -132,6 +139,7 @@ def cmd_look(a) -> None:
         wanted = [np.union1d(p, q) for p, q in zip(wanted, s.views_for(box, a.every))]
     reach_bucket(scan)
     print(f"{name}, z {z:,}: reading raw X-ray views from the public bucket (nothing is stored)", file=sys.stderr)
+    say_if_dim(scan, z, z + 1)
     s.read(wanted)
     big = s.image(whole, 4)
     small = s.image(box) if box else None
@@ -273,8 +281,9 @@ def cmd_block(a) -> None:
     batch, buffers = in_memory(slices, card, free_memory(), a.batch, a.buffers, chosen.beyond, 1 if alone or not twice else 2, (box[3] - box[2]) * (box[5] - box[4]) * 4e-9 * (alone and twice))
     reach_bucket(scan)
     print(f"{name}, z {box[0]:,}..{box[1]:,}, y {box[2]:,}..{box[3]:,}, x {box[4]:,}..{box[5]:,}, on {'the graphics card' if card else 'the processor'}")
+    say_if_dim(scan, *box[:2])
     about = {"command": f"scrollrebuild block {name} --box {' '.join(map(str, box))} --recipe {a.recipe}" + ("" if a.sigma is None else f" --sigma {a.sigma:g}") + ("" if a.frames == "all" else f" --frames {a.frames}") + ("" if a.rows == "all" else f" --rows {a.rows}") + ("" if a.part == "whole" else f" --part {a.part}") + f" --out {name}.zarr",
-             "version": __version__, "value": f"attenuation (1/cm) x {chosen.gain:g} + {chosen.air:g}, 0: not covered", "source": CREDIT}
+             "version": __version__, "value": chosen.scale, "source": CREDIT}
     middle = rebuild(scan, box, out, chosen, batch, a.processes or (8 if card else 4), 16, a.slices_at_once, a.frames, a.rows, None if card else "cpu", buffers, about=about)
     from PIL import Image
 
@@ -313,6 +322,101 @@ def cmd_sheets(a) -> None:
     preview = os.path.splitext(os.path.normpath(out))[0] + ".png"
     sheets.picture(grey, chance).save(preview)
     print(f"{out}: 0 to 255 for the chance that a sheet runs through a voxel, in the same place as the block.\nSlice {middle} with its sheets is in {preview}.")
+
+
+def cmd_trace(a) -> None:
+    import csv
+    import shutil
+
+    from . import trace
+    from .rebuild import VOXEL_UM
+    from .sheets import Volume
+
+    stem = os.path.splitext(os.path.normpath(a.volume))[0]
+    found = a.sheets or stem + "_sheets.zarr"
+    if not os.path.exists(a.volume):
+        raise Problem(f"There is no {a.volume} here. Make a block first: scrollrebuild block PHerc1212 --at 13511 4500 4000 --size 192 320 320 --recipe published --out a.zarr")
+    if not os.path.exists(found):
+        raise Problem(f"There is no {found} here. Find the sheets first: scrollrebuild sheets {a.volume}")
+    try:
+        tracer = trace.Tracer(a.vc3d)
+    except FileNotFoundError as e:
+        raise Problem(f"{e}: not found. They belong to VC3D, the organisers' program for tracing. Get its newest version (3 December 2026 or later) from {trace.GET} and say where it is: --vc3d FOLDER, or --vc3d VC3D-...AppImage") from None
+    except PermissionError as e:
+        raise Problem(f"{e} may not be run yet, like every downloaded file. Allow it with: chmod +x {e}") from None
+    try:
+        block, sheet = Volume(a.volume), Volume(found)
+    except (OSError, ValueError, KeyError) as e:
+        raise Problem(f"This can't be read as a block: {e}") from None
+    if block.shape != sheet.shape or list(block.origin) != list(sheet.origin):
+        raise Problem(f"{found} doesn't belong to {a.volume}: they differ in shape or place.")
+    out, grids = target(a.out or stem + "_patches", picture=False), stem + "_normal_grids"
+    if os.path.exists(out) and not a.yes:
+        raise Problem(f"{out} exists already. Choose another --out, or add --yes to write into it.")
+    shape, z0 = block.shape, sheet.origin[0]
+    z = a.at[0] - z0 if a.at else shape[0] // 2
+    if not 0 <= z < shape[0]:
+        raise Problem(f"Slice {a.at[0]:,} isn't in this block. It has the slices {z0:,} to {z0 + shape[0] - 1:,}.")
+    chance = sheet.box(z, z + 1, 0, shape[1], 0, shape[2])[0]
+    here = trace.nearest(chance, a.at[1] - sheet.origin[1], a.at[2] - sheet.origin[2]) if a.at else None
+    if a.at and not here:
+        raise Problem("The model found no sheet within 20 voxels of that place.")
+    print(f"{found}: normal grids, then patches from slice {z0 + z:,}", file=sys.stderr, flush=True)
+    for old in (grids, *(os.path.join(out, name) for name in (os.listdir(out) if os.path.isdir(out) else ()) if name.startswith("patch_") or name == "doubtful")):
+        shutil.rmtree(old, ignore_errors=True)
+    os.makedirs(out, exist_ok=True)
+    tracer.grids(found, grids)
+    limit, filled = trace.papyrus(block.box(max(z - 32, 0), min(z + 32, shape[0]), 0, shape[1], 0, shape[2]), block.air)
+    made = {}
+
+    def grow(y, x):
+        folder = os.path.join(out, f"patch_{z0 + z}_{sheet.origin[1] + y}_{sheet.origin[2] + x}")
+        try:
+            tracer.grow(found, grids, (z, y, x), a.rounds, shape, folder)
+            patch = trace.load(folder)
+        except (RuntimeError, OSError) as e:
+            print(f"  {os.path.basename(folder)}: {e}", file=sys.stderr, flush=True)
+            shutil.rmtree(folder, ignore_errors=True)
+            return None
+        made[y, x] = folder, trace.area(patch, shape) * (VOXEL_UM / 1000) ** 2, trace.on_papyrus(patch, block, limit), trace.crossing(patch, z)
+        return made[y, x][3]
+
+    n = 0
+    if here:
+        grow(*here)
+    else:
+        for n, _ in enumerate(trace.every_sheet(chance, grow, os.cpu_count() or 4), 1):
+            print(f"\r  {n} starting points", end="", file=sys.stderr, flush=True)
+        print(file=sys.stderr)
+    if not made and not here and not n:
+        raise Problem(f"No sheet makes a line of {trace.ALONG} voxels or more in slice {z0 + z:,}, so there is nowhere to start from. That happens where the sheets lie flat in the slice, or where there are none. Look at the picture that scrollrebuild sheets made, and give one place with --at Z Y X, or try another block.")
+    if not made:
+        raise Problem("No patch came out of it.")
+    good, twice = {}, []
+    for start, one in sorted(made.items(), key=lambda item: -item[1][1]):
+        if one[2] < 0.9:
+            os.makedirs(os.path.join(out, "doubtful"), exist_ok=True)
+            shutil.move(one[0], os.path.join(out, "doubtful"))
+        elif trace.new(one[3], [v[3] for v in good.values()]):
+            good[start] = one
+        else:
+            twice.append(start)
+            shutil.rmtree(one[0])
+    for start in twice:
+        del made[start]
+    with open(os.path.join(out, "patches.csv"), "w", newline="") as f:
+        table = csv.writer(f)
+        table.writerow(("patch", "mm2", "on_papyrus", "start_z", "start_y", "start_x"))
+        for (y, x), (folder, size, share, _) in sorted(made.items(), key=lambda item: -item[1][1]):
+            table.writerow((("" if (y, x) in good else "doubtful/") + os.path.basename(folder), f"{size:.2f}", f"{share:.3f}", z0 + z, sheet.origin[1] + y, sheet.origin[2] + x))
+    preview = os.path.normpath(out) + ".png"
+    trace.picture(block.box(z, z + 1, 0, shape[1], 0, shape[2])[0], [v[3] for v in good.values()]).save(preview)
+    if good:
+        sizes = [v[1] for v in good.values()]
+        print(f"{out}: {len(good)} patch{'es' * (len(good) > 1)}, {sum(sizes):.1f} mm2 of sheet in all, the largest {max(sizes):.1f} mm2. {sum(v[1] * v[2] for v in good.values()) / sum(sizes):.0%} lies on papyrus, which fills {filled:.0%} of the slices around.")
+    if len(made) > len(good):
+        print(f"{len(made) - len(good)} more ran partly through air: {os.path.join(out, 'doubtful')}")
+    print(f"Slice {z0 + z:,} with its patches is in {preview}, a list in {os.path.join(out, 'patches.csv')}.\nIn VC3D: attach {a.volume} as a volume and {grids} as a normal grid, then File, Import from Folder..., tifxyz surfaces, {out}.")
 
 
 def cmd_check(a) -> None:
@@ -369,7 +473,7 @@ def parser() -> argparse.ArgumentParser:
     with_recipe(q)
     q.add_argument("--frames", choices=("all", "even", "odd"), default="all", help="even and odd give two independent volumes, for noise estimates")
     q.add_argument("--rows", choices=("all", "best"), default="all", help="where two rows of detector tiles saw a slice: all averages them, best reads only the brighter one, which is faster and noisier")
-    q.add_argument("--part", choices=("whole", "lower", "upper"), default="whole", help="six scrolls were scanned in two parts: use only one of them. About 8 mm, z 11,320 to 12,385, are in both, twice the same papyrus with independent noise")
+    q.add_argument("--part", choices=("whole", "lower", "upper"), default="whole", help="six scrolls were scanned in two parts: use only one of them. About 8 mm, z 11,324 to 12,385, are in both, twice the same papyrus with independent noise")
     q.add_argument("--batch", type=int, help="slices per batch (less memory with fewer)")
     q.add_argument("--buffers", type=int, help="batches held in memory (1 needs least)")
     q.add_argument("--processes", type=int, help="reading processes")
@@ -383,6 +487,15 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("--device", help="cpu, cuda, cuda:1")
     q.add_argument("--yes", action="store_true", help="don't ask whether it is too large or exists already")
     q.set_defaults(run=cmd_sheets)
+    q = sub.add_parser("trace", help="patches of those sheets, grown by VC3D's tracer (which has to be on this computer)")
+    q.add_argument("volume", help="NAME.zarr, made with block")
+    q.add_argument("--sheets", help="NAME_sheets.zarr, made with sheets")
+    q.add_argument("--at", nargs=3, type=voxel, metavar=("Z", "Y", "X"), help="one patch, from the sheet nearest to this place of the scroll. Left out: every sheet in the middle slice")
+    q.add_argument("--rounds", type=int, default=100, help="how far a patch may grow: 20 voxels in every direction each round (default: until the block or the sheet ends)")
+    q.add_argument("--vc3d", help="VC3D's folder of programs, or its AppImage; left out: the PATH")
+    q.add_argument("--out", help="NAME_patches")
+    q.add_argument("--yes", action="store_true", help="write into --out if it exists already")
+    q.set_defaults(run=cmd_trace)
     q = sub.add_parser("compare", help="a small piece against a published volume, or the two parts of a scroll against each other")
     q.add_argument("scroll")
     q.add_argument("--box", nargs=6, type=voxel, required=True, metavar=("Z0", "Z1", "Y0", "Y1", "X0", "X1"))

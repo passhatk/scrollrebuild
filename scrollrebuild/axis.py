@@ -2,9 +2,11 @@
 
     python -m scrollrebuild.axis PHerc1212/projections/20250328174740 --part part0 --reference PHerc1212 --out PHerc1212_part0.json
 
-The organisers' calibration tool (vc_tomography_calibration) solves lens map, roll, timing and tile steps for a pair of rows, which takes long.
+The organisers' calibration tool (vc_tomography_calibration) solves lens map, timing and tile steps for a pair of rows, which takes long.
 Between rows only the column of the rotation axis moves by a fraction of a pixel.  It is measured here in the first tile of every row, which sees both
-sides of the axis: view i must be the mirror image of view i + 180 degrees.  Heights and angles come from the stage positions in the .nxs files."""
+sides of the axis: view i must be the mirror image of view i + 180 degrees.  The same pictures tell how much the axis leans along the rows of the camera,
+and how much the rows are turned against the circles in which the scroll turns.  The calibration tool takes the two as one angle, and these scans don't
+bear that out.  Heights and angles come from the stage positions in the .nxs files."""
 from __future__ import annotations
 
 import argparse
@@ -12,15 +14,15 @@ import io
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 
 import numpy as np
 
 from . import bucket
 from .cli import scan_file
-from .geometry import COLS, FIRST_FRAME, FRAME_STRIDE, PROJECTIONS, LensMap
+from .geometry import COLS, FIRST_FRAME, FRAME_STRIDE, PROJECTIONS, ROWS, LensMap
 
 PIXEL_MM = 7.91e-3
-BLUR = (1.2, 12)      # band of column frequencies used for the match
 
 
 def scans(prefix: str, part: str | None) -> dict[int, dict[int, dict]]:
@@ -62,55 +64,51 @@ def _band(key: str, frame: int, row0: int, row1: int) -> np.ndarray:
     return np.frombuffer(buffer, "<u2").reshape(row1 - row0, COLS).astype("f4")
 
 
-def _lanczos(image: np.ndarray, column: np.ndarray, row: np.ndarray) -> np.ndarray:
-    fc, fr, taps = np.floor(column), np.floor(row), np.arange(-2, 4)
+def find_axis(lens: LensMap, key: str, guess: float, pool: ThreadPoolExecutor, views: int = 24, row0: int = 420, row1: int = 1700) -> dict:
+    """The strip around the axis, seen half a turn apart and mirrored: where the axis lies in the middle of the picture (``axis``), how much it leans along
+    the rows (``roll``), how much the rows are turned against the circles in which the scroll turns (``row_roll``), and ``match``, the correlation of the
+    mirrored pictures.  ``error`` holds the standard errors of the three, from leaving out one pair of views at a time"""
+    from scipy.ndimage import gaussian_filter, map_coordinates, spline_filter
 
-    def weights(d):
-        w = np.sinc(d) * np.sinc(d / 3)
-        return w / w.sum(-1, keepdims=True)
-
-    wc, wr = weights((column - fc)[..., None] - taps), weights((row - fr)[..., None] - taps)
-    out = 0
-    for p in range(6):
-        for q in range(6):
-            r = np.clip(fr.astype(int) + p - 2, 0, image.shape[0] - 1)
-            c = np.clip(fc.astype(int) + q - 2, 0, image.shape[1] - 1)
-            out = out + wr[..., p] * wc[..., q] * image[r, c]
-    return out
-
-
-def find_axis(lens: LensMap, key: str, guess: float, pool: ThreadPoolExecutor, views: int = 20, row0: int = 760, row1: int = 1400) -> tuple[float, float]:
-    """-> (axis column, mean squared mismatch of the mirrored views)"""
-    from scipy.ndimage import gaussian_filter1d
-
-    index = np.linspace(0, 1799, views).astype(int)
-    darks, flats = range(0, 100, 8), range(100, 200, 4)
-    need = [*darks, *flats, *(200 + index), *(2000 + index)]
-    frames = dict(zip(need, pool.map(lambda i: _band(key, int(i), row0, row1), need)))
+    index = np.linspace(5, PROJECTIONS // 2 - 6, views).astype(int)
+    darks, flats = range(2, 100, 8), range(100, 200, 4)
+    need = [*darks, *flats, *(200 + index), *(200 + PROJECTIONS // 2 + index)]
+    frames = dict(zip(need, pool.map(lambda i: _band(key, int(i), row0, row1)[:, :600], need)))
     dark = np.mean([frames[i] for i in darks], 0)
     flat = np.maximum(np.mean([frames[i] for i in flats], 0) - dark, 50)
-    lines = {i: -np.log(np.maximum((frames[i] - dark) / flat, 1e-3)) for i in need if i >= 200}
-    h, u = np.arange(row0 + 20, row1 - 20, 6.0), np.arange(-215, 216.0)
 
-    def band_pass(x):
-        return (gaussian_filter1d(x, BLUR[0], axis=1) - gaussian_filter1d(x, BLUR[1], axis=1))[:, 25:-25]
+    def detail(i: int) -> np.ndarray:
+        line = -np.log(np.maximum((frames[i] - dark) / flat, 1e-3))
+        return spline_filter(gaussian_filter(line, 1.0) - gaussian_filter(line, 9.0), 3).astype("f4")
 
-    axis = guess
-    for _ in range(6):
-        column, row = lens.raw_position(axis, h, u)
-        above = below = mismatch = 0.0
-        for i in index:
-            p = band_pass(_lanczos(lines[200 + i], column, row - row0))
-            q = band_pass(_lanczos(lines[2000 + i], column, row - row0)[:, ::-1])
-            slope = np.gradient((p + q) / 2, axis=1)
-            above += ((q - p) * slope).sum()
-            below += (slope * slope).sum()
-            mismatch += ((p - q) ** 2).mean()
-        step = above / below / 2       # the two views are shifted against each other by twice the error
-        axis += step
-        if abs(step) < 0.003:
+    pairs = list(zip(pool.map(detail, 200 + index), pool.map(detail, 200 + PROJECTIONS // 2 + index)))
+    reach = min(220.0, guess - 30)
+    h, u = np.arange(row0 + 70, row1 - 70, 3.0), np.arange(-reach, reach + 1, 2.0)
+    H, U = np.meshgrid(h, u, indexing="ij")
+    shape = np.stack([np.ones_like(H), U / 100, (H - (ROWS - 1) / 2) / 500])      # the mirrored picture may lie elsewhere by a shift, a turn and a stretch
+    lens, axis = copy(lens), guess
+    for _ in range(9):
+        c1, r1 = lens.raw_position(axis, h, u)
+        c2, r2 = lens.raw_position(axis, h, -u)
+
+        def compare(pair: tuple) -> tuple:
+            p = map_coordinates(pair[0], (r1 - row0, c1), order=3, prefilter=False)
+            q = map_coordinates(pair[1], (r2 - row0, c2), order=3, prefilter=False)
+            down, along = np.gradient((p + q) / 2)
+            slopes = np.concatenate([down / 3 * shape, along / 2 * shape]).reshape(6, -1)
+            return slopes @ slopes.T, slopes @ (p - q - (p - q).mean()).ravel(), (p * q).sum() / np.sqrt((p * p).sum() * (q * q).sum())
+
+        normal, right, match = (list(x) for x in zip(*pool.map(compare, pairs)))
+        N, b = sum(normal), sum(right)
+        step = np.linalg.solve(N, b)
+        lens.row_roll += step[1] / 200
+        lens.roll -= step[5] / 1000
+        axis -= step[3] / 2
+        if abs(step[[1, 3, 5]]).max() < 2e-3:
             break
-    return axis, mismatch / views
+    without = np.array([np.linalg.solve(N - n, b - r) for n, r in zip(normal, right)])
+    error = np.sqrt((views - 1) / views * ((without - without.mean(0)) ** 2).sum(0))
+    return dict(axis=float(axis), roll=float(lens.roll), row_roll=float(lens.row_roll), match=float(np.mean(match)), error=(float(error[3] / 2), float(error[5] / 1000), float(error[1] / 200)))
 
 
 def main() -> None:
@@ -130,12 +128,15 @@ def main() -> None:
     found = scans(a.prefix, a.part)
     curve, above = recorded([tiles[k]["angles"] for tiles in found.values() for k in range(3)])
     above = dict(zip([(r, k) for r in found for k in range(3)], above))
+    camera = []
     with ThreadPoolExecutor(32) as pool:
         for r, tiles in sorted(found.items()):
             height = tiles[0]["height"] / PIXEL_MM
-            axis, mismatch = find_axis(lens, tiles[0]["frames"], guess, pool)
-            print(f"row {r}: height {height:.2f} px, axis {axis:.3f}, mismatch {mismatch:.2e}", flush=True)
-            rows.append(dict(height=height, tiles=[dict(key=tiles[k]["frames"], axis=axis + steps[k], z0=height + lifts[k], turn=round(float(above[r, k]), 4)) for k in range(3)]))
+            m = find_axis(lens, tiles[0]["frames"], guess, pool)
+            print(f"row {r}: height {height:.2f} px, axis {m['axis']:.3f} +- {m['error'][0]:.3f}, leans by {1e3 * m['roll']:+.3f} +- {1e3 * m['error'][1]:.3f} mrad, rows turned by {1e3 * m['row_roll']:+.3f} +- {1e3 * m['error'][2]:.3f} mrad, match {m['match']:.3f}", flush=True)
+            camera.append((m["roll"], m["row_roll"]))
+            rows.append(dict(height=height, tiles=[dict(key=tiles[k]["frames"], axis=m["axis"] + steps[k], z0=height + lifts[k], turn=round(float(above[r, k]), 4)) for k in range(3)]))
+    g["map"]["roll"], g["map"]["row_roll"] = np.median(camera, 0).tolist()       # the camera stands still, so all rows share the two angles
     g["rows"], g["recorded"] = rows, curve.round(3).tolist()
     g["frame"] = dict(cx=a.centre[0], cy=a.centre[1], cz=int(np.ceil((max(r["height"] for r in rows) + 2160) / 8) * 8))
     with open(a.out, "w") as f:

@@ -29,6 +29,11 @@ class Recipe:
     air: float = 100.0
 
     @property
+    def scale(self) -> str:
+        """kept with every block; ``sheets.Volume`` reads the grey value of air from it"""
+        return f"attenuation (1/cm) x {self.gain:g} + {self.air:g}, 0: not covered"
+
+    @property
     def beyond(self) -> int:
         """detector rows that a batch needs on both sides"""
         return PhaseFilter(self.delta_beta).rows if self.delta_beta else 0

@@ -41,6 +41,7 @@ def test_two_rows_of_tiles_are_averaged():
     pytest.importorskip("finufft")
     scan = Scan.load(str(files("scrollrebuild.scans") / "PHerc1212.json"))
     [(z, sights)] = scan.batches(4200, 4206, 6)
+    sights[1][0].drift = (2.6, -1.7)            # and the scroll had moved in between
     assert len(sights) == 2 and np.allclose(sum(share for _, _, share in sights), 1)
     views = Views(scan, BackProjector((4000, 4064, 4000, 4064), (scan.cy, scan.cx), 1.2, "cpu"), np.arange(0, 3600, 120))
 

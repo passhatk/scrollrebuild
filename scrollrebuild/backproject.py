@@ -38,9 +38,10 @@ class BackProjector:
         self.ramp = torch.tensor(ramp_filter(sigma), dtype=torch.float32, device=device)
         self._plans: dict[int, object] = {}
 
-    def place(self, shift: tuple[float, float]) -> None:
-        """The scroll stands ``shift`` pixels (x, y) away from its place in the output frame: look for the box there."""
-        self.offset_x, self.offset_y = self.middle[0] + shift[0], self.middle[1] + shift[1]
+    def place(self, stand: tuple[float, float]) -> None:
+        """The scroll stands ``stand`` pixels (x, y) away from its place in the output frame: look for the box there."""
+        self.stand = stand
+        self.offset_x, self.offset_y = self.middle[0] + stand[0], self.middle[1] + stand[1]
         reach = self.half + np.hypot(self.offset_x, self.offset_y) + 16
         self.tail = int(min(reach, PAD - 5000 - 64 - U_LEFT))   # how far filtered views are needed beyond the axis
 
@@ -53,17 +54,17 @@ class BackProjector:
         g = torch.fft.irfft(torch.fft.rfft(views, PAD, dim=-1) * self.ramp, PAD, dim=-1)
         return torch.cat([g[..., PAD - self.tail:], g[..., :keep]], -1)
 
-    def adjoint(self, views: list[torch.Tensor], first: list[int], masks: list[np.ndarray], angles: list[np.ndarray]) -> torch.Tensor:
+    def adjoint(self, views: list[torch.Tensor], first: list[int], masks: list[np.ndarray], angles: list[np.ndarray], stands: list[tuple] | None = None) -> torch.Tensor:
         """views[k]: (slices, frames, columns) filtered, first[k] = distance u of column 0, masks[k] weights the columns, angles[k] in tenths of a
-        degree -> sum over all k and frames at the pixels of the box, (slices, ny, nx)."""
+        degree, stands[k]: where the scroll stood, if not where ``place`` says -> sum over all k and frames at the pixels of the box, (slices, ny, nx)."""
         dev, L = self.device, self.length
         count = views[0].shape[0]
         k = torch.arange(self.frequencies, device=dev, dtype=torch.float32) / L
         kx, ky, values = [], [], []
-        for q, u0, mask, angle in zip(views, first, masks, angles):
+        for q, u0, mask, angle, (x, y) in zip(views, first, masks, angles, stands or [self.stand] * len(views)):
             theta = np.deg2rad(np.asarray(angle, float) * 0.1)
             cos, sin = np.cos(theta), np.sin(theta)
-            centre = cos * self.offset_x + sin * self.offset_y       # shadow of the box's middle
+            centre = cos * (self.middle[0] + x) + sin * (self.middle[1] + y)       # shadow of the box's middle
             start = np.round(centre).astype(np.int64) - self.half
             lo, hi = np.where(mask > 0)[0][[0, -1]]
             use = np.where((start + 2 * self.half > u0 + lo) & (start <= u0 + hi))[0]

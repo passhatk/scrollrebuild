@@ -42,7 +42,7 @@ def test_one_part_alone(capsys):
     upper, (c, d) = scan.alone("upper")
     assert (a, d) == (first, last) and 1000 < b - c < 1100              # 8 mm were scanned twice
     assert len(lower.rows) == 10 and len(upper.rows) == 8 and not {t.key for r in lower.rows for t in r.tiles} & {t.key for r in upper.rows for t in r.tiles}
-    with pytest.raises(SystemExit, match="reaches from z 43 to 12,3"):
+    with pytest.raises(SystemExit, match="reaches from z 44 to 12,3"):
         main("block 803 --at 13000 4000 4000 --size 16 64 64 --part lower --out a.npy".split())
     with pytest.raises(SystemExit, match="scanned in one part"):
         main("block 842 --at 5000 4000 4000 --size 16 64 64 --part upper --out a.npy".split())

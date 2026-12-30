@@ -101,6 +101,7 @@ def measure(lower: Scan, upper: Scan, lift: float, log=print) -> dict:
     match = float((1 - part) * found[0, :, 2].mean() + part * found[1, :, 2].mean())
     log(f"  lift {lift + up:.2f} px ({(lift + up) * PIXEL_MM:.3f} mm), shift x {dx:+.2f} y {dy:+.2f} px (left over {rest:.2f}), turn {turn:+.3f}, axes differ by {off:+.2f} px, lean {lean[0] * 1e3:+.3f} {lean[1] * 1e3:+.3f} rows per 1000 px (left over {uneven:.2f} rows), correlation of the views {match:.2f}")
     turn += both.b.tiles[0].turn - both.a.tiles[0].turn          # what the stage recorded is in the angles already
+    dx, dy = dx + both.a.drift[0] - both.b.drift[0], dy + both.a.drift[1] - both.b.drift[1]      # the same for how far the scroll had moved by these rows
     return dict(lift=float(lift + up), shift=[float(dx), float(dy)], turn=float(-turn), lean=lean, left_over=float(rest), left_over_rows=uneven, correlation=match)
 
 
@@ -120,7 +121,7 @@ def join(lower: dict, upper: dict, found: dict) -> dict:
     rows = [dict(r) for r in lower["rows"]]
     for r in upper["rows"]:
         tiles = [dict(t, z0=t["z0"] - found["lift"]) for t in r["tiles"]]
-        rows.append(dict(height=r["height"] - found["lift"], tiles=tiles, shift=found["shift"], turn=found["turn"], lean=found["lean"]))
+        rows.append(dict(r, height=r["height"] - found["lift"], tiles=tiles, shift=found["shift"], turn=found["turn"], lean=found["lean"]))
     return dict(lower, rows=rows, join=found)
 
 
