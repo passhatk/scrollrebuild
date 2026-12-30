@@ -1,7 +1,7 @@
 /* live.js: rebuilds one window of one slice from the raw X-ray frames, in the browser.  No dependencies.
 
    The raw scan is three detector tiles side by side, 3,600 views over one full turn, every frame one uncompressed block in a public file.
-   For one slice about 13 detector rows of every frame are enough.  A view whose shadow of the window falls on a tile is read in full number,
+   For one slice about 10 detector rows of every frame are enough.  A view whose shadow of the window falls on a tile is read in full number,
    all others only touch the window through the smooth tail of the filter, and one in sixteen is enough for that.
    The same geometry files, lens map, blending and filter as in the Python tool (views.py, geometry.py) are used. */
 function scrollCore() {
@@ -16,7 +16,7 @@ function scrollCore() {
     return [du, dv];
   }
   function rawPosition(m, axis, h, u) {          // raw (column, row) that shows the point (h, u) of the ideal detector
-    const y = h - m.roll * u, x = axis + u + m.roll * (y - (ROWS - 1) / 2);
+    const y = h - (m.row_roll ?? m.roll) * u, x = axis + u + m.roll * (y - (ROWS - 1) / 2);     // the rows of the picture and the axis are not quite square, see geometry.py
     let c = x, r = y;
     for (let k = 0; k < 6; k++) { const [du, dv] = displacement(m, c, r); c = x - du; r = y - dv; }
     return [c, r];
@@ -52,7 +52,7 @@ function scrollCore() {
     let row = scan.rows[0];
     for (const r of scan.rows) if (rank(r) > rank(row)) row = r;
     const lean = row.lean || [0, 0];                       // the upper part of a scroll leaned a little against the lower one, see geometry.py
-    const h = H - row.height + lean[0] * (x - scan.frame.cx) - lean[1] * (y - scan.frame.cy), shift = row.shift || [0, 0], axes = row.tiles.map(t => t.axis);
+    const h = H - row.height + lean[0] * (x - scan.frame.cx) - lean[1] * (y - scan.frame.cy), shift = [0, 1].map(k => (row.shift || [0, 0])[k] + (row.drift || [0, 0])[k]), axes = row.tiles.map(t => t.axis);
     const plan = { z, y, x, x0, y0, size, step, sigma, h, tiles: [], outside: h < 0 || h > ROWS - 1 };
     const X = x - scan.frame.cx + shift[0], Y = -(y - scan.frame.cy) + shift[1];           // seen from the axis of this row of tiles
     plan.X = X; plan.Y = Y; plan.reach = step * size / 2 * Math.SQRT2 + 3 + 3 * sigma;
